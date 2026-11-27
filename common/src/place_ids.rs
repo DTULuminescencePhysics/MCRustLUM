@@ -19,7 +19,7 @@ use crate::numeric::Float;
 ///
 /// The `u16` representation limits each site collection to fewer than 65,536
 /// entries and keeps serialized event records small.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, bincode::Encode, bincode::Decode)]
 pub struct PlaceId(u16);
 
 impl PlaceId {
@@ -303,8 +303,3 @@ impl PlaceAvailability {
 
 
 
-#[cfg(test)]
-mod tests {
-
-    
-}

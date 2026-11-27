@@ -25,97 +25,73 @@ use std::time::Instant;
 use std::error::Error;
 
 use crate::system_setup::MonteCarloSimulation;
-use crate::average::{average_fill,rolling_average_fill,average_events};
-use common::numeric::TimeFloat;
+use crate::average::process_experiment_results;
+use io::filesystem::FileSystemControl;
 use io::inputs::{read_inputs, ResolvedExperiment};
-use io::plotting::{plot_time_temperature, plot_default_continuous_results,plot_rolling_average_fill_results, plot_default_event_results};
+use io::plotting::build_default_plots;
 
 /// Main call function to run the required Monte Carlo experiments
 
-pub fn monte_carlo_run(repetitions: usize, experiments: usize, event_bin_width: Option<TimeFloat>) -> Result<(), Box<dyn Error>> {
+pub fn monte_carlo_run(
+    filesystem_control: &FileSystemControl,
+    repetitions: usize, 
+    experiments: usize 
+) -> Result<(), Box<dyn Error>> {
+    
     let start = Instant::now();
 
-    let inputs = read_inputs("input.toml", experiments)?;
+    let inputs = read_inputs(filesystem_control.get_input(), experiments)?;
     eprintln!("read inputs:       {:?}", start.elapsed());
 
-    monte_carlo_experiment(&inputs, repetitions, experiments)?;
+    monte_carlo_experiment(filesystem_control, &inputs, repetitions, experiments)?;
 
-    monte_carlo_result(&inputs, experiments, event_bin_width)?;
+    monte_carlo_result(filesystem_control, &inputs, experiments, repetitions)?;
     Ok(())
 
 }
 
 /// Main call function to run the required Monte Carlo experiments
-fn monte_carlo_experiment(inputs: &Vec<ResolvedExperiment>, repetitions: usize, experiments: usize) -> Result<(), Box<dyn Error>> {
-
+fn monte_carlo_experiment(
+    filesystem_control: &FileSystemControl, 
+    inputs: &Vec<ResolvedExperiment>, 
+    repetitions: usize, 
+    experiments: usize
+) -> Result<(), Box<dyn Error>> {
 
     let start = Instant::now();
     let mut monte_carlo = MonteCarloSimulation::new(&inputs, repetitions, experiments)?;
     eprintln!("system setup:      {:?}", start.elapsed());
 
     let start = Instant::now();
-    monte_carlo.run()?;
+    monte_carlo.run_to_directory(filesystem_control)?;
     eprintln!("Monte Carlo:       {:?}", start.elapsed());
 
     Ok(())
 }
 
 /// Function that creates the default set of results for the Monte Carlo experiments
-fn monte_carlo_result(inputs: &Vec<ResolvedExperiment>, experiments: usize, event_bin_width: Option<TimeFloat>) -> Result<(), Box<dyn Error>>{
-    
-    let start = Instant::now();
-    let output_directory = ".";
-    
-    for input in inputs {
-        plot_time_temperature(
-        output_directory,
-        &input.time_temperature
-    )?;}
-    
-
-    average_fill()?;
-    eprintln!("Average fill calculation:      {:?}", start.elapsed());
+fn monte_carlo_result(
+    filesystem_control: &FileSystemControl, 
+    inputs: &Vec<ResolvedExperiment>, 
+    experiments: usize, 
+    repetitions: usize
+) -> Result<(), Box<dyn Error>>{
     
     let start = Instant::now();
     let rolling_divisor = 10;
-    rolling_average_fill(rolling_divisor)?;
-    eprintln!("Rolling average calculation:      {:?}", start.elapsed());
+
+    for exp in 0..experiments{
+        let start_time = *inputs[exp].time_temperature.times.value.first().expect("value is empty");
+        let end_time = *inputs[exp].time_temperature.times.value.last().expect("value is empty");
+        process_experiment_results(filesystem_control, start_time, end_time, repetitions, exp, rolling_divisor)?;
+    }
+
+    eprintln!("Experiment results files produced:      {:?}", start.elapsed());
     
     let start = Instant::now();
 
-    average_events()?;
-    eprintln!("Average events calculation:    {:?}", start.elapsed());
-
-    let start = Instant::now();
-
     for exp in 0..experiments{
-        let fill_csv = format!("average_fill_{}.csv", exp);
-        let av_fill_csv = format!("rolling_average_fill_{}.csv", exp);
-        let event_csv = format!("average_event_{}.csv", exp); 
-        
-        let time_unit = inputs[exp].time_temperature.times.unit.get_time_unit()?;
-        let temp_unit = inputs[exp].time_temperature.temperatures.unit.get_temperature_unit()?;
-        plot_default_continuous_results(
-            exp,
-            fill_csv,
-            output_directory,
-            time_unit,           
-            temp_unit,
-        )?;
-
-        plot_rolling_average_fill_results(
-            av_fill_csv,
-            output_directory,
-            time_unit,
-
-        )?;
-        
-        plot_default_event_results(
-            event_csv,
-            output_directory,
-            event_bin_width,
-            time_unit,
-        )?;
+        build_default_plots(filesystem_control, &inputs[exp], exp)?;
     }   
     
     eprintln!("Plotting:          {:?}", start.elapsed());

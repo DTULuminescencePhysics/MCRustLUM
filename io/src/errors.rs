@@ -16,6 +16,13 @@ pub enum FilesystemError {
         /// Rejected path supplied as the experiment name.
         name: PathBuf,
     },
+    /// Help was requested; parsing stops after displaying usage.
+    Help,
+    /// A command-line flag or value could not be parsed or was supplied inconsistently.
+    ArgumentsIn {
+        /// Human-readable explanation of the invalid command-line argument.
+        source: String,
+    },
     /// A filesystem operation failed.
     Operation {
         /// Human-readable filesystem operation being attempted.
@@ -46,6 +53,9 @@ impl fmt::Display for FilesystemError {
             Self::ExperimentNumberExhausted => {
                 formatter.write_str("could not find an available automatic experiment number")
             }
+            Self::ArgumentsIn { source }  => write!(formatter, "{source}"),
+            Self::Help =>  write!(formatter, ""),
+
         }
     }
 }
@@ -55,7 +65,8 @@ impl Error for FilesystemError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Operation { source, .. } => Some(source),
-            Self::InvalidFolderName { .. } | Self::ExperimentNumberExhausted => None,
+            Self::ArgumentsIn {..}| Self::Help{..} 
+            | Self::InvalidFolderName { .. } | Self::ExperimentNumberExhausted => None,
         }
     }
 }
@@ -116,11 +127,25 @@ pub enum OutputError {
         /// File to which serialization failed.
         path: PathBuf,
         /// Bincode serialization or output error.
-        source: Box<bincode::ErrorKind>,
+        source: bincode::error::EncodeError,
     },
-    /// The final bytes of a gzip member could not be written.
+    /// A Parquet reader, writer, or schema operation failed.
+    ParquetWrite {
+        /// File to be written
+        path: PathBuf,
+        /// Arrow parquet writer error
+        source: parquet::errors::ParquetError,
+    },
+    /// Arrow column construction or record-batch loading failed.
+    ArrowWrite {
+        /// File to be written
+        path: PathBuf,
+        /// Arrow parquet writer error
+        source: arrow::error::ArrowError,
+    },
+    /// A compressed stream could not be finalized or its buffered file flushed.
     Finish {
-        /// File whose gzip member could not be finalized.
+        /// File whose compressed stream could not be finalized.
         path: PathBuf,
         /// Underlying compression or filesystem error.
         source: std::io::Error,
@@ -137,16 +162,22 @@ pub enum OutputError {
         /// File containing the malformed or type-incompatible batch.
         path: PathBuf,
         /// Bincode deserialization error.
-        source: Box<bincode::ErrorKind>,
+        source: bincode::error::DecodeError,
     },
     /// Invalid source data or configuration.
     Invalid {
         /// File attempting to be written to.
         path: PathBuf,
         /// Bincode serialization or output error.
-        source: Box<bincode::ErrorKind>,
+        source: bincode::error::EncodeError,
         /// Human-readable filesystem operation being attempted.
         action: &'static str,
+    },
+    // Keep the existing variants...
+    /// Source data, schema metadata, or aggregation settings failed validation.
+    InvalidData {
+        /// Description of the invalid source data or configuration.
+        message: String,
     },
 }
 
@@ -161,6 +192,20 @@ impl fmt::Display for OutputError {
                 write!(
                     formatter,
                     "failed to write batch to {}: {source}",
+                    path.display()
+                )
+            }
+            Self::ParquetWrite {path, source } => {
+                write!(
+                    formatter,
+                    "Parquet writer error in {}: {source}",
+                    path.display()
+                )
+            }
+            Self::ArrowWrite {path, source } => {
+                write!(
+                    formatter,
+                    "Arrow error in {}: {source}",
                     path.display()
                 )
             }
@@ -189,7 +234,8 @@ impl fmt::Display for OutputError {
                     "Error message: {action}. So failed to write batch to {}: {source}",
                     path.display(),
                 )
-            }
+            },
+            Self::InvalidData { message } => formatter.write_str(message),
         }
     }
 }
@@ -198,12 +244,22 @@ impl Error for OutputError {
     /// Return the underlying error when present; validation-only variants have no source.
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
-            Self::Open { source, .. } | Self::Finish { source, .. } | Self::Read { source, .. } => {
+            Self::Open { source, .. } 
+            | Self::Finish { source, .. } 
+            | Self::Read { source, .. } => {
+                Some(source)
+            },
+            Self::ArrowWrite { source, .. } => {
+                Some(source)
+            },
+            Self::ParquetWrite { source, .. } => {
                 Some(source)
             }
             Self::Write { source, .. }
-            | Self::Decode { source, .. }
-            | Self::Invalid { source, .. } => Some(source.as_ref()),
+            | Self::Invalid { source, .. } => Some(source),
+            Self::Decode { source, .. } => Some(source),
+            Self::InvalidData { .. } => None
+
         }
     }
 }
@@ -301,6 +357,11 @@ pub enum PlotError {
         /// Display form of the Plotters backend error.
         message: String,
     },
+    /// Loading result data required for a plot failed.
+    Output {
+        /// Underlying binary or Parquet result-loading error.
+        source: OutputError,
+    },
 }
 
 impl fmt::Display for PlotError {
@@ -332,6 +393,9 @@ impl fmt::Display for PlotError {
             Self::Draw { path, message } => {
                 write!(formatter, "failed to draw {}: {message}", path.display())
             }
+            Self::Output { source } => {
+            write!(formatter, "failed to load plot data: {source}")
+            }
         }
     }
 }
@@ -344,6 +408,13 @@ impl Error for PlotError {
             Self::Csv { source, .. } => Some(source),
             Self::CreateDirectory { source, .. } => Some(source),
             Self::InvalidData { .. } | Self::Draw { .. } => None,
+            Self::Output { source } => Some(source),
         }
+    }
+}
+impl From<OutputError> for PlotError {
+    /// Wrap a result-loading error with the plotting error context.
+    fn from(source: OutputError) -> Self {
+        Self::Output { source }
     }
 }

@@ -14,6 +14,7 @@ use common::constants::time::TimeUnit;
 use common::numeric::{Float, Numeric, TimeFloat};
 use common::random::{generate_half_closed_random, generate_half_open_random, 
     generate_normal_random, generate_open_random, generate_weighted_index_random};
+use common::results::TimeTempProfile;
 use physics::time_temperature::TimeTemperature;
 use io::chrono_inputs::{ChronologyInputs};
 
@@ -144,7 +145,7 @@ fn fill_intermediate_nodes(
 }
 
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+// #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, bincode::Encode, bincode::Decode)]
 /// Paired time and temperature control points for a candidate thermal history.
 ///
 /// Vectors must have equal lengths and at least two points before simulation.
@@ -154,7 +155,8 @@ fn fill_intermediate_nodes(
 /// # Example
 ///
 /// ```
-/// use chronology::profiles::TimeTempProfile;
+/// use common::results::TimeTempProfile;
+/// use chronology::profiles::generate_profile;
 /// use common::constants::time::TimeUnit;
 ///
 /// let history = TimeTempProfile {
@@ -163,52 +165,38 @@ fn fill_intermediate_nodes(
 /// };
 /// assert_eq!(history.k(), 1);
 /// assert_eq!(history.age(), 10.0);
-/// let model_profile = history.generate_profile(TimeUnit::Second)?;
+/// let model_profile = generate_profile(&history, TimeUnit::Second)?;
 /// assert_eq!(model_profile.current_temperature(), 300.0);
 /// # Ok::<(), String>(())
 /// ```
-pub struct TimeTempProfile {
-    /// Time coordinates in the profile time unit, paired with temperature coordinates.
-    pub times: Vec<TimeFloat>,
-    /// Temperature coordinates paired with times; the record itself carries no unit metadata.
-    pub temps: Vec<Float>,
-}
-impl io::chrono_plotting::ProfileCoordinates for TimeTempProfile {
-    /// Borrow the paired coordinates for plotting without copying the profile.
-    fn coordinates(&self) -> io::chrono_plotting::ProfilePath<'_> {
-        io::chrono_plotting::ProfilePath {
-            times: &self.times,
-            temperatures: &self.temps,
-        }
-    }
-}
-impl TimeTempProfile {
 
-    /// Clone the control points into a validated, piecewise-linear simulation profile.
-    ///
-    /// `time_unit` selects forward or geological time ordering. Temperatures
-    /// are passed through and must already use the units expected by the model
-    /// (Kelvin for physical rate calculations). Invalid profile data returns an error.
-    pub fn generate_profile(
-        &self,
-        time_unit: TimeUnit,
-    ) -> Result<TimeTemperature, String> 
-    {
-        TimeTemperature::new(self.times.clone(), self.temps.clone(), time_unit)
-    }
-    /// Return the number of segments (`times.len() - 1`); requires a non-empty profile.
-    pub fn k(&self) -> usize {
-        self.times.len()-1
-    }
-    /// Return the absolute time span between the first and last control points.
-    ///
-    /// The result uses the profile time unit. Requires a non-empty time vector.
-    pub fn age(&self,) -> TimeFloat{
-        let i = self.times.len()-1;
-        (self.times[0]-self.times[i]).abs()
-    }
 
+// impl io::chrono_plotting::ProfileCoordinates for TimeTempProfile {
+//     /// Borrow the paired coordinates for plotting without copying the profile.
+//     fn coordinates(&self) -> io::chrono_plotting::ProfilePath<'_> {
+//         io::chrono_plotting::ProfilePath {
+//             times: &self.times,
+//             temperatures: &self.temps,
+//         }
+//     }
+// }
+
+
+/// Clone the control points into a validated, piecewise-linear simulation profile.
+///
+/// `time_unit` selects forward or geological time ordering. Temperatures
+/// are passed through and must already use the units expected by the model
+/// (Kelvin for physical rate calculations). Invalid profile data returns an error.
+pub fn generate_profile(
+    profile: &TimeTempProfile,
+    time_unit: TimeUnit,
+) -> Result<TimeTemperature, String> 
+{
+    TimeTemperature::new(profile.times.clone(), profile.temps.clone(), time_unit)
 }
+    
+
+
 
 #[derive(Debug, Clone)]
 /// Bounds, constraint boxes, and recursive subdivision rules for independent profiles.

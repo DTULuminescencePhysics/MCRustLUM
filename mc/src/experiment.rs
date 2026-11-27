@@ -15,13 +15,14 @@ use crate::calculate_times::{run_standard, run_final_ratio_only};
 use common::numeric::Float;
 use common::place_ids::PlaceAvailability;
 use common::random::get_std_rng_for_rep;
-use physics::charge_transfer::RecordedEvent;
+use common::results::RecordedEvent;
 use physics::crystal::Cube;
 use physics::rate_equation_selection::Transitions;
 use physics::time_temperature::TimeTemperature;
 use physics::trap_hole_band_tail::{TrapGenerator, ElectronPlaces, TrapParameterLayout, ReTrapParameterLayout};
 use physics::rate_equation_inputs::FillingTransitionInputs;
-use io::outputs::create_monte_carlo_experiment_file;
+
+use io::temp_output_read_write::MeasurementWriter;
 
 
 /// Mutable state for one independently randomized Monte Carlo repetition.
@@ -153,8 +154,7 @@ impl MCExperiment {
         &mut self,
         cube: &Cube,
         transitions: &Transitions,
-        output_file: &Path,
-        batch_capacity: &usize,
+        output: &mut MeasurementWriter<RecordedEvent>,
     ) -> Result<(), String> {
         match self {
             Self::Standard {
@@ -167,9 +167,6 @@ impl MCExperiment {
                 retrapping_parameters,
                 rng
             } => {
-                create_monte_carlo_experiment_file(output_file)
-                    .map_err(|error| error.to_string())?;
-                let results: Vec<RecordedEvent> = Vec::with_capacity(*batch_capacity);
                 run_standard(
                     places,
                     trap_places,
@@ -180,8 +177,7 @@ impl MCExperiment {
                     time_temperature,
                     cube,
                     transitions,
-                    output_file,
-                    results,
+                    output,
                     rng,
                 )
             }
@@ -247,7 +243,7 @@ mod tests {
     fn initialise_uses_current_runtime_inputs_and_updates_filling_population() {
         let cube = Cube::new_from_density(1.0, 1.0, 1.0, vec![1.0], 1, 0, false, 1).unwrap();
         let trap_generators = vec![TrapGenerator::new_no_distribution(
-            "test".into(), 0.1, 1.0, 1.0, 1.0, 0.9,
+            1, 0.1, 1.0, 1.0, 1.0, 0.9,
             1.0, 1.0, 1.0, 1.0, 1.0, 1.0,
         )];
         let profile = TimeTemperature::new(

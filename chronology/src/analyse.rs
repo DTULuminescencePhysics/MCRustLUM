@@ -2,18 +2,16 @@
 //
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Convert stored time-temperature profiles into a two-dimensional occupancy grid.
-use std::path::Path;
 
-use crate::profiles::TimeTempProfile;
+
 use common::numeric::{Float, Numeric, TimeFloat};
+use common::results::{TimeTempProfile, AcceptedProfile};
+
+use io::filesystem::FileSystemControl;
+use io::temp_output_read_write::MeasurementReader;
 use io::chrono_inputs::GridOptions;
-use io::chrono_outputs::{
-    read_all_chrono_batches, 
-    ProfileGrid, AcceptedProfile};
-use io::chrono_plotting::{
-    plot_profile_grid_heatmap as plot_grid_heatmap, ProfileHeatmapOptions, ProfilePath,
-};
-use io::errors::PlotError;
+use io::chrono_outputs::ProfileGrid;
+
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 /// Ascending physical bounds used for grid clipping and cell lookup.
@@ -90,7 +88,7 @@ fn update_detected_bounds<T: Numeric>(values: &[T], bounds: &mut Option<Bounds<T
 
 /// Return the supplied bounds, or scan the stored batches for missing bounds.
 pub fn find_bounds(
-    input_path: impl AsRef<Path>,
+    filesystem_control: &FileSystemControl,
     time_bounds: Option<(TimeFloat, TimeFloat)>,
     temperature_bounds: Option<(Float, Float)>,
 ) -> Result<(Bounds<TimeFloat>, Bounds<Float>), String> {
@@ -100,20 +98,17 @@ pub fn find_bounds(
     let mut detected_temperature = None;
 
     if find_time || find_temperature {
-        let reader = read_all_chrono_batches::<AcceptedProfile<TimeTempProfile>>(input_path)
-            .map_err(|error| error.to_string())?;
-        for batch in reader {
-            for record in batch.map_err(|error| error.to_string())? {
-                let profile = record.profile;
-                validate_profile(&profile)?;
+        let mut reader: MeasurementReader<AcceptedProfile> = MeasurementReader::create(
+        filesystem_control.get_temporary_chronology_file()).map_err(|error| error.to_string())?;
+        while let Some(accepted_profile) = reader.next_record().map_err(|error| error.to_string())? {
+            validate_profile(&accepted_profile.profile)?;
                 if find_time {
-                    update_detected_bounds(&profile.times, &mut detected_time);
+                    update_detected_bounds(&accepted_profile.profile.times, &mut detected_time);
                 }
                 if find_temperature {
-                    update_detected_bounds(&profile.temps, &mut detected_temperature);
+                    update_detected_bounds(&accepted_profile.profile.temps, &mut detected_temperature);
                 }
-            }
-        }
+        }  
     }
 
     let time_bounds = match time_bounds {
@@ -444,7 +439,7 @@ fn profile_support(profile: &TimeTempProfile, grid: &ProfileGrid) -> Result<Floa
 
 /// Read all stored profiles and accumulate their paths into an evenly spaced grid.
 pub fn build_profile_grid(
-    input_path: impl AsRef<Path>,
+    filesystem_control: &FileSystemControl,
     options: &GridOptions,
 ) -> Result<ProfileGrid, String> {
     if options.time_cells == 0 || options.temperature_cells == 0 {
@@ -452,13 +447,14 @@ pub fn build_profile_grid(
     }
 
     let (time_bounds, temperature_bounds) =
-        find_bounds(&input_path, options.time_bounds, options.temperature_bounds)?;
+        find_bounds(filesystem_control, options.time_bounds, options.temperature_bounds)?;
 
-    let reader = read_all_chrono_batches::<AcceptedProfile<TimeTempProfile>>(&input_path)
-        .map_err(|error| error.to_string())?;
-    let time_unit = reader.time_unit;
-    let temperature_unit = reader.temp_unit;
-
+    let mut reader: MeasurementReader<AcceptedProfile> = MeasurementReader::create(
+        filesystem_control.get_temporary_chronology_file()).map_err(|error| error.to_string())?;
+    
+    let time_unit = reader.time_units;
+    let temperature_unit = reader.temp_units;
+    
     let cell_count = options
         .time_cells
         .checked_mul(options.temperature_cells)
@@ -477,36 +473,32 @@ pub fn build_profile_grid(
         best_fit_temperatures: Vec::new(),
     };
 
-    let mut visited_by_profile = vec![0_u64; cell_count];
+    let mut visited_by_profile = vec![u64::MAX; cell_count];
 
-    for batch in reader {
-        for record in batch.map_err(|error| error.to_string())? {
-            let profile = record.profile;
-            grid.accepted_profiles = grid
-                .accepted_profiles
-                .checked_add(1)
-                .ok_or_else(|| "accepted profile count overflowed u64".to_string())?;
-            add_profile(&profile, &mut grid, &mut visited_by_profile)?;
-        }
+    while let Some(accepted_profile) = reader.next_record().map_err(|error| error.to_string())? {
+        add_profile(&accepted_profile.profile, &mut grid, &mut visited_by_profile)?;
+        grid.accepted_profiles = grid
+            .accepted_profiles
+            .checked_add(1)
+            .ok_or_else(|| "accepted profile count overflowed u64".to_string())?;
+
     }
-
+    
     // The stored profile with the greatest mean ensemble occupancy is used as
     // the best-supported (best-fit) path. A second pass evaluates candidates
     // against the completed grid rather than a partial prefix of the ensemble.
-    let reader = read_all_chrono_batches::<AcceptedProfile<TimeTempProfile>>(&input_path)
-        .map_err(|error| error.to_string())?;
+    let mut reader: MeasurementReader<AcceptedProfile> = MeasurementReader::create(
+        filesystem_control.get_temporary_chronology_file()).map_err(|error| error.to_string())?;
     let mut best_profile: Option<TimeTempProfile> = None;
     let mut best_support = Float::NEG_INFINITY;
-    for batch in reader {
-        for record in batch.map_err(|error| error.to_string())? {
-            let profile = record.profile;
-            let support = profile_support(&profile, &grid)?;
-            if support > best_support {
+    while let Some(accepted_profile) = reader.next_record().map_err(|error| error.to_string())? {
+        let support = profile_support(&accepted_profile.profile, &grid)?;
+        if support > best_support {
                 best_support = support;
-                best_profile = Some(profile);
-            }
+                best_profile = Some(accepted_profile.profile);
         }
     }
+    
     let best_profile = best_profile.ok_or_else(|| "no profiles were found".to_string())?;
     grid.best_fit_times = best_profile.times;
     grid.best_fit_temperatures = best_profile.temps;
@@ -514,77 +506,62 @@ pub fn build_profile_grid(
     Ok(grid)
 }
 
-/// Plot a profile-grid CSV with an optional known time-temperature profile.
-///
-/// The known profile must use the same units as the CSV.
-pub fn plot_profile_grid_heatmap(
-    csv_path: impl AsRef<Path>,
-    output_path: impl AsRef<Path>,
-    options: &ProfileHeatmapOptions,
-    real_profile: Option<&TimeTempProfile>,
-) -> Result<(), PlotError> {
-    let overlay = real_profile.map(|profile| ProfilePath {
-        times: &profile.times,
-        temperatures: &profile.temps,
-    });
-    plot_grid_heatmap(csv_path, output_path, options, overlay)
-}
+
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use common::constants::temperature::TemperatureUnit;
     use common::constants::time::TimeUnit;
-    use io::chrono_outputs::{
-        append_chronology_profile_to_experiment_file, write_temporary_chronology_units,
-        AcceptanceInfo,
-    };
     use std::fs;
-    use std::path::PathBuf;
+    use common::results::AcceptanceInfo;
+    use io::temp_output_read_write::MeasurementWriter;
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    /// Create a unique temporary file path for an isolated output test.
-    fn temporary_output_path(label: &str) -> PathBuf {
-        let unique = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("system clock should follow the Unix epoch")
-            .as_nanos();
-        std::env::temp_dir().join(format!(
-            "mcrustlum_analysis_{label}_{}_{}.bin.gz",
-            std::process::id(),
-            unique,
-        ))
+    /// Create isolated paths matching the current chronology directory layout.
+    fn temporary_filesystem(label: &str) -> FileSystemControl {
+        let unique = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let directory = std::env::temp_dir().join(format!(
+            "mcrustlum_analysis_{label}_{}_{unique}", std::process::id(),
+        ));
+        fs::create_dir(&directory).unwrap();
+        FileSystemControl {
+            temporary_directory: directory.clone(),
+            input_file: directory.join("input.toml"),
+            chron_input_file: None,
+            experiment_directory: directory,
+        }
     }
 
-    /// Create a chronology file with units and a batch of test profiles.
-    fn write_profiles(path: &Path, profiles: &[TimeTempProfile]) {
-        write_temporary_chronology_units(path, TimeUnit::Second, TemperatureUnit::Celsius).unwrap();
-        append_profiles(path, profiles);
-    }
-
-    /// Append test profile records with acceptance metadata to a chronology fixture.
-    fn append_profiles(path: &Path, profiles: &[TimeTempProfile]) {
-        let records: Vec<_> = profiles.iter().cloned().map(|profile| AcceptedProfile {
-            profile,
-            acceptance: AcceptanceInfo::BayesianRandom { log_likelihood: -1.0 },
-        }).collect();
-        append_chronology_profile_to_experiment_file(path, &records).unwrap();
+    /// Write accepted profiles and their unit header using the current stream format.
+    fn write_profiles(filesystem: &FileSystemControl, profiles: &[TimeTempProfile], unit: TimeUnit) {
+        let mut writer = MeasurementWriter::create(
+            filesystem.get_temporary_chronology_file(), 2, &unit, TemperatureUnit::Celsius,
+        ).unwrap();
+        for profile in profiles {
+            writer.push(AcceptedProfile {
+                profile: profile.clone(),
+                acceptance: AcceptanceInfo::BayesianRandom { log_likelihood: -1.0 },
+            }).unwrap();
+        }
+        writer.finish().unwrap();
     }
 
     #[test]
     /// Verify that detects only bounds that were not supplied.
     fn detects_only_bounds_that_were_not_supplied() {
-        let path = temporary_output_path("bounds");
+        let filesystem = temporary_filesystem("bounds");
         write_profiles(
-            &path,
+            &filesystem,
             &[TimeTempProfile {
                 times: vec![0.0, 5.0, 10.0],
                 temps: vec![-2.0, 4.0, 8.0],
             }],
+            TimeUnit::Second,
         );
 
-        let (time, temperature) = find_bounds(&path, Some((20.0, 0.0)), None).unwrap();
-        fs::remove_file(path).unwrap();
+        let (time, temperature) = find_bounds(&filesystem, Some((20.0, 0.0)), None).unwrap();
+        fs::remove_dir_all(filesystem.experiment_directory).unwrap();
 
         assert_eq!(
             time,
@@ -605,17 +582,18 @@ mod tests {
     #[test]
     /// Verify that diagonal marks only the two cells it crosses.
     fn diagonal_marks_only_the_two_cells_it_crosses() {
-        let path = temporary_output_path("diagonal");
+        let filesystem = temporary_filesystem("diagonal");
         write_profiles(
-            &path,
+            &filesystem,
             &[TimeTempProfile {
                 times: vec![0.0, 2.0],
                 temps: vec![0.0, 2.0],
             }],
+            TimeUnit::Second,
         );
 
         let grid = build_profile_grid(
-            &path,
+            &filesystem,
             &GridOptions {
                 time_cells: 2,
                 temperature_cells: 2,
@@ -624,7 +602,7 @@ mod tests {
             },
         )
         .unwrap();
-        fs::remove_file(path).unwrap();
+        fs::remove_dir_all(filesystem.experiment_directory).unwrap();
 
         assert_eq!(grid.accepted_profiles, 1);
         assert_eq!(grid.weights, vec![1, 0, 0, 1]);
@@ -633,9 +611,9 @@ mod tests {
     #[test]
     /// Verify that a profile contributes at most once to each cell.
     fn a_profile_contributes_at_most_once_to_each_cell() {
-        let path = temporary_output_path("deduplicate");
+        let filesystem = temporary_filesystem("deduplicate");
         write_profiles(
-            &path,
+            &filesystem,
             &[
                 TimeTempProfile {
                     times: vec![0.0, 1.0, 2.0],
@@ -646,10 +624,11 @@ mod tests {
                     temps: vec![0.5, 0.5],
                 },
             ],
+            TimeUnit::Second,
         );
 
         let grid = build_profile_grid(
-            &path,
+            &filesystem,
             &GridOptions {
                 time_cells: 1,
                 temperature_cells: 1,
@@ -658,7 +637,7 @@ mod tests {
             },
         )
         .unwrap();
-        fs::remove_file(path).unwrap();
+        fs::remove_dir_all(filesystem.experiment_directory).unwrap();
 
         assert_eq!(grid.accepted_profiles, 2);
         assert_eq!(grid.weights, vec![2]);
@@ -667,17 +646,18 @@ mod tests {
     #[test]
     /// Verify that specified bounds clip segments without out of range indices.
     fn specified_bounds_clip_segments_without_out_of_range_indices() {
-        let path = temporary_output_path("clip");
+        let filesystem = temporary_filesystem("clip");
         write_profiles(
-            &path,
+            &filesystem,
             &[TimeTempProfile {
                 times: vec![-1.0, 3.0],
                 temps: vec![-1.0, 3.0],
             }],
+            TimeUnit::Second,
         );
 
         let grid = build_profile_grid(
-            &path,
+            &filesystem,
             &GridOptions {
                 time_cells: 2,
                 temperature_cells: 2,
@@ -686,7 +666,7 @@ mod tests {
             },
         )
         .unwrap();
-        fs::remove_file(path).unwrap();
+        fs::remove_dir_all(filesystem.experiment_directory).unwrap();
 
         assert_eq!(grid.weights, vec![1, 0, 0, 1]);
     }
@@ -694,17 +674,18 @@ mod tests {
     #[test]
     /// Verify that rejects time order that disagrees with the unit.
     fn rejects_time_order_that_disagrees_with_the_unit() {
-        let path = temporary_output_path("direction");
+        let filesystem = temporary_filesystem("direction");
         write_profiles(
-            &path,
+            &filesystem,
             &[TimeTempProfile {
                 times: vec![2.0, 0.0],
                 temps: vec![0.0, 1.0],
             }],
+            TimeUnit::Second,
         );
 
         let error = build_profile_grid(
-            &path,
+            &filesystem,
             &GridOptions {
                 time_cells: 2,
                 temperature_cells: 2,
@@ -714,7 +695,7 @@ mod tests {
         )
         .err()
         .expect("decreasing seconds should be rejected");
-        fs::remove_file(path).unwrap();
+        fs::remove_dir_all(filesystem.experiment_directory).unwrap();
 
         assert!(error.contains("strictly increasing"));
     }
@@ -722,19 +703,18 @@ mod tests {
     #[test]
     /// Verify that geological time accepts decreasing profiles.
     fn geological_time_accepts_decreasing_profiles() {
-        let path = temporary_output_path("geological");
-        write_temporary_chronology_units(&path, TimeUnit::KAnnum, TemperatureUnit::Celsius)
-            .unwrap();
-        append_profiles(
-            &path,
+        let filesystem = temporary_filesystem("geological");
+        write_profiles(
+            &filesystem,
             &[TimeTempProfile {
                 times: vec![2.0, 0.0],
                 temps: vec![0.0, 2.0],
             }],
+            TimeUnit::KAnnum,
         );
 
         let grid = build_profile_grid(
-            &path,
+            &filesystem,
             &GridOptions {
                 time_cells: 2,
                 temperature_cells: 2,
@@ -743,7 +723,7 @@ mod tests {
             },
         )
         .unwrap();
-        fs::remove_file(path).unwrap();
+        fs::remove_dir_all(filesystem.experiment_directory).unwrap();
 
         assert_eq!(grid.time_bounds, (0.0, 2.0));
         assert_eq!(grid.weights, vec![0, 1, 1, 0]);

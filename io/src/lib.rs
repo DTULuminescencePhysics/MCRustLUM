@@ -7,9 +7,10 @@
 //! Start with [`inputs::read_inputs`] to resolve named experiment definitions
 //! and normalize their units into [`inputs::ResolvedExperiment`] values.
 //! [`chrono_inputs::read_chrono_inputs`] loads inference settings separately.
-//! Simulation trajectories are streamed through [`outputs`]; accepted thermal
-//! histories use [`chrono_outputs`]. The plotting modules consume consolidated
-//! results and report path-aware errors.
+//! Simulation trajectories and accepted thermal histories are streamed through
+//! [`temp_output_read_write`]. [`parquet_write`] stores consolidated Monte Carlo
+//! results, while [`chrono_outputs`] exports chronology grids. The plotting
+//! modules consume those results and report path-aware errors.
 
 #![warn(missing_docs)]
 
@@ -23,7 +24,7 @@ pub mod inputs;
 pub mod filesystem;
 
 /// Writing consolidated, user-facing simulation output.
-pub mod outputs;
+// pub mod outputs;
 
 /// Loading consolidated CSV results and producing plots from them.
 pub mod plotting;
@@ -36,3 +37,12 @@ pub mod chrono_outputs;
 
 /// Plot weighted time-temperature paths produced by chronology analysis.
 pub mod chrono_plotting;
+
+/// Buffered bincode record streams with unit headers and Zstandard compression.
+pub mod temp_output_read_write;
+
+/// Parquet writers for consolidated fill statistics and per-repetition event counts.
+pub mod parquet_write;
+
+/// Unit-aware readers for Parquet fill statistics and filtered event series.
+pub mod parquet_read;

@@ -9,19 +9,14 @@
 //! be buffered into compressed batches independently of the acceptance calculation.
 use rand::Rng;
 use statrs::distribution::{ChiSquared, ContinuousCDF};
-use std::path::{Path, PathBuf};
-
-use crate::profiles::{TimeTempProfile, MoveKind};
+use crate::profiles::MoveKind;
 use common::numeric::{Float, TimeFloat};
 use common::constants::{temperature::TemperatureUnit, time::TimeUnit};
 use common::random::generate_log_open_uniform_random;
+use common::results::{TimeTempProfile, AcceptanceInfo, AcceptedProfile};
+use io::filesystem::FileSystemControl;
+use io::temp_output_read_write::MeasurementWriter;
 use io::chrono_inputs::ChronologyInputs;
-use io::chrono_outputs::{
-    AcceptanceInfo, AcceptedProfile,
-    append_chronology_profile_to_experiment_file, 
-    create_temporary_chronology_experiment_file, 
-    write_temporary_chronology_units,};
-
 
 
 /// Likelihood state and proposal scales used by the Bayesian profile walk.
@@ -399,9 +394,7 @@ pub struct AcceptanceConstructor {
     /// Acceptance strategy and its current statistical state.
     pub acceptor: AcceptorType,
     /// Optional output buffer of accepted trials; `None` disables persistence.
-    pub accepted_profiles: Option<Vec<AcceptedProfile<TimeTempProfile>>>,
-    /// Destination of the compressed accepted-profile batches.
-    pub output_path: PathBuf, 
+    pub accepted_profiles: Option<MeasurementWriter<AcceptedProfile>>,
 
 }
 
@@ -420,7 +413,6 @@ impl AcceptanceConstructor{
             age_error: inputs.measurement.age_error[0],
             acceptor: AcceptorType::new(inputs)?,
             accepted_profiles: None,
-            output_path:  PathBuf::default(),
         })
     }
 
@@ -478,63 +470,39 @@ impl AcceptanceConstructor{
 
         if add_prof {
             if let Some(accepted_profiles) = self.accepted_profiles.as_mut() {
-                accepted_profiles.push(AcceptedProfile { profile: trial_profile, acceptance: data });
-                if accepted_profiles.len() >= 1000 {
-                    self.write_to_output()?;
-                }
+                accepted_profiles.push(
+                    AcceptedProfile { profile: trial_profile, acceptance: data }
+                ).map_err(|error| error.to_string())?;
             }
         }
         Ok(add_prof)
     }
     /// Flush any remaining accepted profiles at the end of a run.
     pub fn final_write_check(&mut self) -> Result<(), String> {
-        self.write_to_output()
-    }
-
-    /// Append the buffered accepted profiles and clear them only after a successful write.
-    ///
-    /// An absent or empty buffer is a no-op. A failed write returns an error and
-    /// retains the buffer for inspection or retry.
-    pub fn write_to_output(&mut self) -> Result<(), String> {
-        if let Some(accepted_profiles) = self.accepted_profiles.as_mut() {
-            if !accepted_profiles.is_empty() {
-                append_chronology_profile_to_experiment_file(
-                    &self.output_path, accepted_profiles)
-                    .map_err(|error| error.to_string())?;
-                accepted_profiles.clear();
-            }
+        if let Some(profiles) = self.accepted_profiles.take() {
+            profiles.finish().map_err(|error| error.to_string())?;
         }
         Ok(())
-
     }
 
-    /// Create `chronology_results.bin.gz`, write its unit header, and enable buffering.
+    /// Create the accepted-profile stream with its unit header and a 1,000-record buffer.
     ///
-    /// The directory must already exist. Existing contents at that path are
-    /// replaced. The units describe the profile coordinates stored in later batches;
-    /// file creation and header-writing errors are returned.
+    /// The temporary directory must exist. Replaces the output file and stores a new
+    /// writer; call `final_write_check` to finish the stream. Creation errors are
+    /// returned as strings.
     pub fn set_output_file(
         &mut self, 
-        output_directory: impl AsRef<Path>, 
+        filesystem_control: &FileSystemControl,
         time_unit: TimeUnit, 
         temp_unit: TemperatureUnit,
     )-> Result<(), String> 
     {
-        let output_directory = output_directory.as_ref();
-        self.output_path = output_directory.join("chronology_results.bin.gz");
-        
-        create_temporary_chronology_experiment_file(
-            &self.output_path)
-            .map_err(|error| error.to_string())?;
+        let acceptor: MeasurementWriter<AcceptedProfile> =  MeasurementWriter::create(
+                filesystem_control.get_temporary_chronology_file(), 
+                1000, &time_unit, temp_unit).map_err(|error| error.to_string())?;
+
+        self.accepted_profiles = Some( acceptor);
            
-        write_temporary_chronology_units(
-            &self.output_path, 
-            time_unit, 
-            temp_unit)
-            .map_err(|error| error.to_string())?;
-
-        self.accepted_profiles = Some(Vec::with_capacity(1000));
-
         Ok(())
 
     }
@@ -544,8 +512,8 @@ impl AcceptanceConstructor{
 #[cfg(test)]
 mod tests {
     use super::*;
-    use io::chrono_outputs::read_all_chrono_batches;
     use std::fs;
+    use io::temp_output_read_write::MeasurementReader;
     use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
@@ -555,6 +523,12 @@ mod tests {
         let directory = std::env::temp_dir().join(format!(
             "mcrustlum_acceptance_{}_{unique}", std::process::id()));
         fs::create_dir(&directory).unwrap();
+        let filesystem = FileSystemControl {
+            temporary_directory: directory.clone(),
+            input_file: directory.join("input.toml"),
+            chron_input_file: None,
+            experiment_directory: directory.clone(),
+        };
         let mut inputs = ChronologyInputs::default();
         inputs.measurement.age = vec![1.0];
         let mut acceptor = AcceptanceConstructor::new(&inputs).unwrap();
@@ -571,7 +545,7 @@ mod tests {
         acceptor.final_write_check().unwrap();
         assert!(acceptor.accepted_profiles.is_none());
 
-        acceptor.set_output_file(&directory, TimeUnit::Second, TemperatureUnit::Celsius).unwrap();
+        acceptor.set_output_file(&filesystem, TimeUnit::Second, TemperatureUnit::Celsius).unwrap();
         // A rejected trial must not enter the output buffer.
         assert!(!acceptor.accept_reject_profile(profile.clone(), &mut current,
             None, 0, vec![vec![1.0]], 1, &mut rng).unwrap());
@@ -579,33 +553,48 @@ mod tests {
             assert!(acceptor.accept_reject_profile(profile.clone(), &mut current,
                 None, 0, vec![vec![0.0]], 1, &mut rng).unwrap());
         }
-        assert_eq!(acceptor.accepted_profiles.as_ref().unwrap().len(), 1);
+        assert!(acceptor.accepted_profiles.is_some());
         acceptor.final_write_check().unwrap();
         acceptor.final_write_check().unwrap();
-        let reader = read_all_chrono_batches::<AcceptedProfile<TimeTempProfile>>(&acceptor.output_path).unwrap();
-        assert_eq!(reader.time_unit, TimeUnit::Second);
-        assert_eq!(reader.temp_unit, TemperatureUnit::Celsius);
-        let batches = reader.collect::<Result<Vec<_>, _>>().unwrap();
-        assert_eq!(batches.iter().map(Vec::len).collect::<Vec<_>>(), vec![1000, 1]);
-        for stored in batches.iter().flatten() {
+        assert!(acceptor.accepted_profiles.is_none());
+        let mut reader = MeasurementReader::<AcceptedProfile>::create(
+            filesystem.get_temporary_chronology_file(),
+        ).unwrap();
+        assert_eq!(*reader.time_units(), TimeUnit::Second);
+        assert_eq!(reader.temp_units(), TemperatureUnit::Celsius);
+        let mut count = 0;
+        while let Some(stored) = reader.next_record().unwrap() {
+            count += 1;
             assert_eq!(stored.profile.times, profile.times);
             assert_eq!(stored.profile.temps, profile.temps);
             assert!(matches!(stored.acceptance,
                 AcceptanceInfo::Frequentist { p_test: 1.0 }));
         }
+        assert_eq!(count, 1001);
+        drop(reader);
         fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]
-    /// Verify that failed write keeps buffered profiles.
-    fn failed_write_keeps_buffered_profiles() {
+    /// Verify that a missing output directory reports an error without configuring a writer.
+    fn missing_output_directory_does_not_configure_writer() {
+        let unique = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let directory = std::env::temp_dir().join(format!(
+            "mcrustlum_missing_acceptance_{}_{unique}", std::process::id(),
+        ));
+        let filesystem = FileSystemControl {
+            temporary_directory: directory.join("missing"),
+            input_file: directory.join("input.toml"),
+            chron_input_file: None,
+            experiment_directory: directory.clone(),
+        };
         let mut acceptor = AcceptanceConstructor::new(&ChronologyInputs::default()).unwrap();
-        acceptor.accepted_profiles = Some(vec![ AcceptedProfile{profile: TimeTempProfile {
-            times: vec![0.0, 1.0], temps: vec![100.0, 110.0]}, acceptance: AcceptanceInfo::BayesianRandom {log_likelihood: 0.5},
-        }]);
-        // The default empty output path cannot be opened as a file.
-        assert!(acceptor.final_write_check().is_err());
-        assert_eq!(acceptor.accepted_profiles.as_ref().unwrap().len(), 1);
+        assert!(acceptor.set_output_file(
+            &filesystem, TimeUnit::Second, TemperatureUnit::Celsius,
+        ).is_err());
+        assert!(acceptor.accepted_profiles.is_none());
+        acceptor.final_write_check().unwrap();
+        assert!(!directory.exists());
     }
 
     #[test]
@@ -620,6 +609,13 @@ mod tests {
             temps: vec![100.0, 110.0],
         };
 
+        let filesystem = FileSystemControl {
+            temporary_directory: directory.clone(),
+            input_file: directory.join("input.toml"),
+            chron_input_file: None,
+            experiment_directory: directory.clone(),
+        };
+
         for (acceptance, generation) in [('B', 'R'), ('B', 'W'), ('F', 'R'), ('F', 'W')] {
             let mut inputs = ChronologyInputs::default();
             inputs.setup.acceptance = acceptance;
@@ -629,7 +625,7 @@ mod tests {
             inputs.measurement.fill_ratio = vec![0.0];
             inputs.measurement.fill_ratio_error = vec![1.0];
             let mut acceptor = AcceptanceConstructor::new(&inputs).unwrap();
-            acceptor.set_output_file(&directory, TimeUnit::Second, TemperatureUnit::Celsius).unwrap();
+            acceptor.set_output_file(&filesystem, TimeUnit::Second, TemperatureUnit::Celsius).unwrap();
             let mut current = None;
             let mut rng = common::random::get_std_rng_for_rep(0);
             // The residual is 0.5^2, giving a nonzero log likelihood of -0.125.
@@ -639,12 +635,11 @@ mod tests {
             ).unwrap());
             assert!(accepted);
             acceptor.final_write_check().unwrap();
-            let batches = read_all_chrono_batches::<AcceptedProfile<TimeTempProfile>>(
-                &acceptor.output_path,
-            ).unwrap().collect::<Result<Vec<_>, _>>().unwrap();
-            assert_eq!(batches.len(), 1);
-            assert_eq!(batches[0].len(), 1);
-            let stored = &batches[0][0];
+            let mut reader = MeasurementReader::<AcceptedProfile>::create(
+                filesystem.get_temporary_chronology_file(),
+            ).unwrap();
+            let stored = reader.next_record().unwrap().expect("accepted profile should be stored");
+            assert!(reader.next_record().unwrap().is_none());
             assert_eq!(stored.profile.times, profile.times);
             assert_eq!(stored.profile.temps, profile.temps);
             match (acceptance, generation, &stored.acceptance) {

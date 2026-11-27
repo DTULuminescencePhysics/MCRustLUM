@@ -91,7 +91,7 @@ pub mod metric{
     const FEMTO_CUBE: f64 = FEMTO_SQ*FEMTO;
 
     /// Metric prefix used to scale physical quantities, including the ångström length scale.
-    #[derive(Debug, Clone, Copy, PartialEq)]
+    #[derive(Debug, Clone, Copy, PartialEq, bincode::Encode, bincode::Decode)]
     pub enum MetricAbbrev {
         /// Giga prefix (`10^9`).
         GIGA,
@@ -261,7 +261,7 @@ pub mod physical_constants{
     pub const EV_TO_J: Float = 1.602176634e-19;
 
     /// Energy unit attached to an energy dimension.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, bincode::Encode, bincode::Decode)]
     pub enum EnergyUnit {
         /// Energy in joules.
         Joule,
@@ -325,7 +325,7 @@ pub mod time{
     ///
     /// Geological ages use annum-based names: `KAnnum` is one thousand years
     /// and `MAnnum` is one million years.
-    #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize, Eq)]
+    #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize, Eq, bincode::Encode, bincode::Decode)]
     #[serde(rename_all = "snake_case")]
     pub enum TimeUnit {
         /// Seconds.
@@ -439,7 +439,7 @@ pub mod temperature {
     /// Celsius to kelvin conversion value
     const CELSIUS_TO_KELVIN: Float = 273.15;
 
-    #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize, Eq)]
+    #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize, Eq, bincode::Encode, bincode::Decode)]
     #[serde(rename_all = "snake_case")]
     /// Unit used for temperature values supplied to the simulation.
     pub enum TemperatureUnit {

@@ -9,4 +9,4 @@ rand = "0.10.0"
 rand_distr = "0.6.0"
 ndarray = "0.17.2"
 serde = { version = "1", features = ["derive"] }
-
+bincode = { version = "2", features = ["derive"] }

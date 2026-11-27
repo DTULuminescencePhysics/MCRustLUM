@@ -288,6 +288,8 @@ pub struct TimeTemperature {
     /// The smallest allowed step size to ensure time always moves forward
     pub min_step: TimeFloat,
 
+    /// Unit of the stored profile times; geological age units select decreasing time.
+    pub time_unit: TimeUnit,
 
 }
 
@@ -361,6 +363,7 @@ impl TimeTemperature {
             current_temperature,
             section_index,
             min_step,
+            time_unit,
         };
 
         profile.step.update_current_max_dt(&profile.times,&profile.section_index);

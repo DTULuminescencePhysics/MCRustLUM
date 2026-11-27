@@ -37,10 +37,14 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Quantity<T> {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct QuantityInput<T> {
+            /// Raw scalar or container supplied by the input file.
             value: T,
+            /// Unit used to interpret the raw value.
             unit: Unit,
             #[serde(default)]
+            /// Whether to retain and use the optional distribution; defaults to false.
             distribute: bool,
+            /// Optional distribution description, discarded when sampling is disabled.
             function: Option<Distribution>,
         }
 

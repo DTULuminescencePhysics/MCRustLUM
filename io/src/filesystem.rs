@@ -5,8 +5,128 @@
 //! Creation of the directory layout used by a simulation run.
 
 use crate::errors::FilesystemError;
-use std::{fs, ffi::OsStr, path::{Component, Path, PathBuf}};
+use std::{ffi::{OsStr, OsString}, fs, path::{Component, Path, PathBuf}};
 
+/// Command-line usage displayed when a help flag is supplied.
+const HELP: &str = 
+"Usage: luminescence [OPTIONS]
+
+Options:
+  -f,  --folder      NAME    Experiment folder (default: automatic numbering)
+  -r,  --repetitions NUMBER  Repetitions (default: 1000)
+  -e,  --experiments NUMBER  Experiments (default: 1)
+  -s,  --seed        NUMBER  Random seed (default: 0)
+  -m,  --monte       BOOLEAN Run a Monte Carlo Simulation (default: true)
+  -i,  --input       NAME    Input toml file (default: input.toml)
+  -c,  --chron       BOOLEAN Run a Thermochronology experiment
+  -p,  --profiles    NUMBER  Number of profiles to test during a thermochronology experiment (default: 10000)
+  -t,  --time        NAME    Thermochronology input toml file (default: chron_input.toml)
+  -h,  --help                Show this help 
+
+The original single positional experiment-folder name is also supported.";
+
+#[derive(Debug)]
+/// Parsed run-directory, simulation-count, seed, and workflow command-line settings.
+pub struct RunArguments {
+    /// Requested experiment folder name; none selects automatic numbering.
+    pub folder: Option<OsString>,
+    /// Number of independent Monte Carlo repetitions per experiment; defaults to 1,000.
+    pub repetitions: usize,
+    /// Number of experiment configurations to resolve; defaults to one.
+    pub experiments: usize,
+    /// Base seed for reproducible simulation random streams; defaults to zero.
+    pub seed: u64,
+    /// Whether to run the Monte Carlo workflow; enabled by default.
+    pub mc: bool,
+    /// Whether to run chronology inference; disabled by default.
+    pub tc: bool,
+    /// Number of chronology profile trials; defaults to 10,000.
+    pub profiles:usize,
+    /// Optional simulation input filename; none uses `input.toml`.
+    pub input_file: Option<OsString>,
+    /// Optional chronology input filename; none uses `chron_input.toml`.
+    pub chrono_input_file: Option<OsString>,
+}
+
+/// Parse run options, returning [`FilesystemError::Help`] after printing requested usage.
+fn parse_arguments(arguments: impl IntoIterator<Item = OsString>) -> Result<RunArguments, FilesystemError> {
+    let mut arguments = arguments.into_iter();
+    let mut parsed = RunArguments {
+        folder: None,
+        repetitions: 1000,
+        experiments: 1,
+        seed: 0,
+        mc: true,
+        tc: false,
+        profiles:10000,
+        input_file: None,
+        chrono_input_file: None,
+    };
+
+    while let Some(argument) = arguments.next() {
+        let flag = argument.to_str().unwrap_or("");
+        match flag {
+            "-h" | "--help" =>  {
+                print!("{HELP}");
+                return Err(FilesystemError::Help )
+            },
+            "-f" | "--folder" | "-r" | "--repetitions" | "-e" | "--experiments" |
+            "-s" | "--seed"   | "-m" |"--monte"  |
+            "--chron"|"-c" | "-p" | "--profiles" |
+            "-i"  | "--input" | "-t" |  "--time" => {
+                let value = arguments.next().ok_or_else(|| FilesystemError::ArgumentsIn { source: format!("missing value for {flag}")} )?;
+                if value.to_string_lossy().starts_with('-') {
+                    return Err(FilesystemError::ArgumentsIn { source: format!("expected a value for {flag}, got {value:?}")});
+                }
+                match flag {
+                    "-f" | "--folder" => {
+                        if parsed.folder.is_some() {
+                            return Err(FilesystemError::ArgumentsIn { source: format!("experiment folder was specified more than once")});
+
+                        }
+                        parsed.folder = Some(value);
+                    }
+                    "-r" | "--repetitions" => parsed.repetitions = parse_number(flag, value).map_err(|source| FilesystemError::ArgumentsIn { source: source})?,
+                    "-e" | "--experiments" => parsed.experiments = parse_number(flag, value).map_err(|source| FilesystemError::ArgumentsIn { source: source})?,
+                    "-s" | "--seed" => parsed.seed = parse_number(flag, value).map_err(|source| FilesystemError::ArgumentsIn { source: source})?,
+                    "-p" | "--profiles" => parsed.profiles = parse_number(flag, value).map_err(|source| FilesystemError::ArgumentsIn { source: source})?,
+                    "-m" | "--monte" => parsed.mc = parse_number(flag, value).map_err(|source| FilesystemError::ArgumentsIn { source: source})?,
+                    "-c" | "--chron" => parsed.tc = parse_number(flag, value).map_err(|source| FilesystemError::ArgumentsIn { source: source})?,
+                    "-i" | "--input" => { 
+                        if parsed.input_file.is_some() {
+                            return Err(FilesystemError::ArgumentsIn { source: format!("experiment input file was specified more than once")});
+
+                        }
+                        parsed.input_file = Some(value);
+                    },
+                    "-t" |  "--time" => { 
+                        if parsed.chrono_input_file.is_some() {
+                            return Err(FilesystemError::ArgumentsIn { source: format!("experiment input file was specified more than once")});
+                        }
+                        parsed.chrono_input_file = Some(value);
+                    }
+                    _ => unreachable!(),
+                }
+            }
+            _ if !argument.to_string_lossy().starts_with('-') && parsed.folder.is_none() => {
+                parsed.folder = Some(argument);
+            }
+            _ => return Err(FilesystemError::ArgumentsIn { source: format!("unknown argument {argument:?}; use --help for usage")})
+           
+        }
+    }
+
+    if parsed.repetitions == 0 || parsed.experiments == 0 {
+        return Err(FilesystemError::ArgumentsIn { source: format!("repetitions, experiments, and traps must be positive")});
+    }
+    Ok(parsed)
+}
+
+/// Parse a typed command-line value and include its flag in conversion errors.
+fn parse_number<T: std::str::FromStr>(flag: &str, value: OsString) -> Result<T, String> {
+    value.to_str().and_then(|text| text.parse().ok())
+        .ok_or_else(|| format!("invalid integer for {flag}: {value:?}"))
+}
 
 /// Create an error adapter that adds operation and path context to an I/O error.
 fn operation_error(
@@ -20,32 +140,50 @@ fn operation_error(
         source,
     }
 }
-
 /// Require an experiment name to be exactly one normal path component.
 ///
 /// This prevents absolute paths and traversal components from escaping the
 /// workspace's `run/` directory.
-fn validate_folder_name(name: &OsStr) -> Result<(), FilesystemError> {
+fn validate_folder_name(name: &OsStr) -> bool {
     let path = Path::new(name);
     let mut components = path.components();
-    let valid = matches!(components.next(), Some(Component::Normal(component)) if component == name)
-        && components.next().is_none();
+    
+    matches!(components.next(), Some(Component::Normal(component)) if component == name) 
+        && components.next().is_none()
 
-    if valid {
-        Ok(())
-    } else {
-        Err(FilesystemError::InvalidFolderName {
-            name: path.to_path_buf(),
-        })
-    }
 }
 
-/// Atomically create the first free `experiment_N` directory.
-fn create_numbered_directory(run_directory: &Path) -> Result<PathBuf, FilesystemError> {
+/// Create the run folder if needed and reserve an experiment folder within it.
+///
+/// A supplied name creates `run/<name>`. With no name or folder already exists,
+///  the first available `run/experiment_N` directory is selected, starting at one. 
+fn create_directory(run_directory: &Path, folder_name: Option<OsString>,) -> Result<PathBuf, FilesystemError> {
+    fs::create_dir_all(run_directory)
+        .map_err(operation_error("create run directory", run_directory))?;
+    
+    match folder_name {
+        Some(name) => { 
+                if validate_folder_name(&name) {
+                    let experiment_directory = run_directory.join(name);
+                    match fs::create_dir(&experiment_directory) {
+                        Result::Ok(()) => return Ok(experiment_directory),
+                        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {},
+                        Err(source) => {
+                            return Err(FilesystemError::Operation {
+                                action: "create experiment directory",
+                                path: experiment_directory,
+                                source,
+                            })
+                        }
+                    }
+                }
+            },      
+        None => {},
+    }
     for number in 1..=usize::MAX {
         let experiment_directory = run_directory.join(format!("experiment_{number}"));
         match fs::create_dir(&experiment_directory) {
-            Ok(()) => return Ok(experiment_directory),
+            Result::Ok(()) => return Ok(experiment_directory),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(source) => {
                 return Err(FilesystemError::Operation {
@@ -56,59 +194,29 @@ fn create_numbered_directory(run_directory: &Path) -> Result<PathBuf, Filesystem
             }
         }
     }
-
     Err(FilesystemError::ExperimentNumberExhausted)
 }
-
-/// Create a complete run directory while keeping setup failures recoverable.
-///
-/// The source input is checked before consuming an automatic number. If
-/// creation of `tmp/` or the input copy fails, directories created by this
-/// call are removed on a best-effort basis.
-fn create_experiment_directory(
-    starting_directory: &Path,
-    folder_name: Option<&OsStr>,
-) -> Result<PathBuf, FilesystemError> {
-    let source_input = starting_directory.join("input.toml");
-    let input_metadata =
-        fs::metadata(&source_input).map_err(operation_error("read input file", &source_input))?;
-    if !input_metadata.is_file() {
+/// Moves an input file into the experiment folder
+pub fn move_input_file(
+    name: &str, 
+    starting_directory: &PathBuf, 
+    experiment_directory: &PathBuf, 
+    temporary_directory: &PathBuf, 
+) -> Result<PathBuf, FilesystemError> 
+{
+    let source_input = starting_directory.join(name);
+    if !source_input.is_file() {
         return Err(FilesystemError::Operation {
             action: "read input file",
             path: source_input,
             source: std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
-                "input.toml is not a regular file",
+                "Not a regular file",
             ),
-        });
+        })
     }
 
-    let run_directory = starting_directory.join("run");
-    fs::create_dir_all(&run_directory)
-        .map_err(operation_error("create run directory", &run_directory))?;
-
-    let experiment_directory = match folder_name {
-        Some(name) => {
-            validate_folder_name(name)?;
-            let directory = run_directory.join(name);
-            fs::create_dir(&directory)
-                .map_err(operation_error("create experiment directory", &directory))?;
-            directory
-        }
-        None => create_numbered_directory(&run_directory)?,
-    };
-
-    let temporary_directory = experiment_directory.join("tmp");
-    if let Err(source) = fs::create_dir(&temporary_directory) {
-        let _ = fs::remove_dir(&experiment_directory);
-        return Err(FilesystemError::Operation {
-            action: "create temporary-output directory",
-            path: temporary_directory,
-            source,
-        });
-    }
-
-    let destination_input = experiment_directory.join("input.toml");
+    let destination_input = experiment_directory.join(name);
     if let Err(source) = fs::copy(&source_input, &destination_input) {
         let _ = fs::remove_dir(&temporary_directory);
         let _ = fs::remove_dir(&experiment_directory);
@@ -116,66 +224,323 @@ fn create_experiment_directory(
             action: "copy input file to",
             path: destination_input,
             source,
-        });
+        })
     }
-    let chron_source_input = starting_directory.join("chron_input.toml");
-    let input_metadata = fs::metadata(&source_input).map_err(operation_error(
-        "read chronology input file",
-        &chron_source_input,
-    ))?;
-    if !input_metadata.is_file() {
-        return Err(FilesystemError::Operation {
-            action: "read input file",
-            path: chron_source_input,
-            source: std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "chron_input.toml is not a regular file",
-            ),
-        });
-    }
-    let destination_input = experiment_directory.join("chron_input.toml");
-    if let Err(source) = fs::copy(&chron_source_input, &destination_input) {
-        let _ = fs::remove_dir(&temporary_directory);
-        let _ = fs::remove_dir(&experiment_directory);
-        return Err(FilesystemError::Operation {
-            action: "copy chronology input file to",
-            path: destination_input,
-            source,
-        });
-    }
+    return Ok(destination_input)
 
-    Ok(experiment_directory)
 }
 
-/// Prepare an experiment folder and make it the process working directory.
-///
-/// A supplied name creates `run/<name>`. With no name, the first available
-/// `run/experiment_N` directory is selected, starting at one. The new
-/// experiment directory contains `tmp/` and a copy of the original
-/// `input.toml`.
-pub fn prepare_experiment_directory(
-    folder_name: Option<&OsStr>,
-) -> Result<PathBuf, FilesystemError> {
-    let starting_directory =
-        std::env::current_dir().map_err(|source| FilesystemError::Operation {
-            action: "determine current directory",
-            path: PathBuf::from("."),
-            source,
+
+
+/// Holds the name of the execution folder and is then used to 
+/// generate all subdirectories and files
+pub struct FileSystemControl {
+    /// Root directory for this run's copied inputs, consolidated data, and plots.
+    pub experiment_directory: PathBuf,
+    /// Directory for per-repetition and accepted-profile streams.
+    pub temporary_directory: PathBuf, 
+    /// Path to the copied simulation input file.
+    pub input_file: PathBuf,
+    /// Path to the copied chronology input, when that workflow is enabled.
+    pub chron_input_file: Option<PathBuf>,
+
+}
+
+impl FileSystemControl {
+    /// Prepare an experiment folder beneath the current directory's `run/` folder.
+    ///
+    /// A supplied name creates `run/<name>`. With no name, the first available
+    /// `run/experiment_N` directory is selected, starting at one. The new
+    /// experiment directory contains `tmp/` and a copy of the original
+    /// `input.toml` or t.
+    pub fn start() -> Result<(Self, RunArguments) , FilesystemError> {
+        
+        let arguments = parse_arguments(std::env::args_os().skip(1))?;  
+
+        let starting_directory = std::env::current_dir()
+            .map_err(|source| FilesystemError::Operation {
+                action: "determine current directory",
+                path: PathBuf::from("."),
+                source,
         })?;
-    let experiment_directory = create_experiment_directory(&starting_directory, folder_name)?;
+        let run_directory = starting_directory.join("run"); 
+        let folder = arguments.folder.clone();
+        let experiment_directory = create_directory(&run_directory, folder)?;
+        let temporary_directory = experiment_directory.join("tmp");
+        fs::create_dir_all(&temporary_directory)
+            .map_err(operation_error("create temporary directory", &temporary_directory))?;
+        let input_file = match &arguments.input_file {
+            Some(filename) => {
+                let name = filename.clone().into_string()
+                    .map_err(|_| 
+                        FilesystemError::Operation {
+                            action: "Could not convert filename to string", 
+                            path: PathBuf::from("."), 
+                            source: std::io::Error::new(
+                                std::io::ErrorKind::InvalidInput,
+                                "Not able to convert OSstring to string",)
+                                 })?;
+                move_input_file(
+                    &name, 
+                    &starting_directory, 
+                    &experiment_directory, 
+                    &temporary_directory)?
+                }, 
+            None => {
+                move_input_file(
+                    "input.toml", 
+                    &starting_directory, 
+                    &experiment_directory, 
+                    &temporary_directory)?
+            }
+        };
+        let chron_input_file = if arguments.tc {
+            match &arguments.chrono_input_file {
+                Some(filename) => {
+                    let name = filename.clone().into_string()
+                        .map_err(|_| 
+                            FilesystemError::Operation {
+                                action: "Could not convert filename to string", 
+                                path: PathBuf::from("."), 
+                                source: std::io::Error::new(
+                                    std::io::ErrorKind::InvalidInput,
+                                    "Not able to convert OSstring to string",)
+                    })?;
+                    Some(
+                        
+                        move_input_file(
+                            &name, 
+                            &starting_directory, 
+                            &experiment_directory, 
+                            &temporary_directory)?
+                        )
+                    }, 
+                None => {
+                    Some(
+                        move_input_file(
+                            "chron_input.toml", 
+                            &starting_directory, 
+                            &experiment_directory, 
+                            &temporary_directory)?
+                    )
+                }
+            }
+        } else {
+            None
+        };
+        let filesystem = Self {
+            experiment_directory,
+            temporary_directory, 
+            input_file,
+            chron_input_file,
+        };
 
-    std::env::set_current_dir(&experiment_directory).map_err(operation_error(
-        "change working directory to",
-        &experiment_directory,
-    ))?;
+        Ok((filesystem,arguments))
 
-    Ok(experiment_directory)
+    }
+    /// Returns the input file path
+    pub fn get_input(&self) -> &PathBuf {
+        &self.input_file
+    }
+    /// Returns the thermochronology input file or an error 
+    /// if not specified 
+    pub fn get_chron(&self) -> Result<&PathBuf, String> {
+        
+        match &self.chron_input_file {
+            Some(chron_input_file) => Ok(&chron_input_file),
+            None => Err("Chronology input file requested but has not been specified".to_string())
+        }
+    }
+    /// Returns the temporary folder
+    pub fn get_tmp(&self) -> &PathBuf {
+        &self.temporary_directory
+    }
+
+    /// Generate temporary monte carlo file name
+    pub fn get_temp_mc_file(&self, exp_num: usize, rep_num: usize)-> PathBuf {
+
+        self.temporary_directory.join(
+            format!(
+                "experiment_results_{exp_num}_{rep_num}.bin.zst"
+        ))
+
+    }
+    /// Returns a vector of all the temporary files for a given experiment number
+    pub fn get_all_temp_mc_files(&self, exp_num: usize, rep_num: usize) -> Vec<PathBuf>{
+
+        (0..rep_num)
+            .map(|r| 
+                self.temporary_directory.join(
+                format!(
+                    "experiment_results_{exp_num}_{r}.bin.zst"
+                ))
+            )
+            .collect::<Vec<PathBuf>>()
+
+    }
+
+    /// Return the Parquet fill-statistics path for the zero-based experiment index.
+    pub fn get_average_fill_file(&self, exp_num: usize,) -> PathBuf {
+        self.experiment_directory.join(
+            format!(
+                "average_fill_{exp_num}.parquet"
+        ))
+    }
+
+    /// Return the Parquet event-count path for the zero-based experiment index.
+    pub fn get_average_event_file(&self, exp_num: usize,) -> PathBuf {
+        self.experiment_directory.join(
+            format!(
+                "average_event_{exp_num}.parquet"
+        ))
+    }
+    /// Build an SVG filename from the experiment, axes, optional range, and repetition selection.
+    ///
+    /// One selected repetition adds its count to the name; multiple selections use
+    /// the rolling-averages label. This method only constructs a path.
+    pub fn continuous_graph_file_name_builder(&self, 
+        exp_num: usize, 
+        x_axis: &str, 
+        y_axis: &str, 
+        range: Option<&str>,
+        reps: Option<Vec<usize>>
+    )-> PathBuf {
+       
+        let range = match range{
+            None => "".into(),
+            Some(range) => format!("_with_{range}_range")
+        };
+        let reps = match reps{
+            None => "".into(),
+            Some(reps) => {
+                if reps.len() == 1{
+                    format!("_after_{}_reps", reps[0])
+                } else {
+                    "rolling_averages".into()
+                }
+            }
+        };
+
+        self.experiment_directory.join(
+            format!(
+                "{y_axis}_fill_vs_{x_axis}{range}{reps}_exp_{exp_num}.svg"
+        ))
+    }
+
+    /// Return the default fill SVG path for an experiment.
+    pub fn get_default_mean_fill_graph(&self, exp_num: usize,) -> PathBuf {
+        self.experiment_directory.join(
+            format!(
+                "average_fill_{exp_num}.svg"
+        ))
+    }
+    /// Return the default fill SVG path, currently shared with the mean graph.
+    pub fn get_default_median_fill_graph(&self, exp_num: usize,) -> PathBuf {
+        self.experiment_directory.join(
+            format!(
+                "average_fill_{exp_num}.svg"
+        ))
+    }
+
+    /// Return the default event-series SVG path for an experiment.
+    pub fn get_default_event_graph(&self, exp_num: usize,) -> PathBuf {
+        self.experiment_directory.join(
+            format!(
+                "average_event_{exp_num}.svg"
+        ))
+    }
+
+    /// Return the time-temperature SVG path for an experiment.
+    pub fn get_time_temperature_graph(&self, exp_num: usize,) -> PathBuf {
+        self.experiment_directory.join(
+            format!(
+                "time_temperature_{exp_num}.svg"
+        ))
+    }
+
+    /// Return the Zstandard-compressed accepted-profile stream path under the temporary directory.
+    pub fn get_temporary_chronology_file(&self,) -> PathBuf {
+         self.temporary_directory.join(
+            format!(
+                "temp_chronology_results.bin.zst"
+        ))
+    }
+
+    /// Return the occupancy-grid CSV path in the experiment directory.
+    pub fn get_chronology_grid_file(&self,) -> PathBuf {
+         self.experiment_directory.join(
+            format!(
+               "profile_grid.csv"
+        ))
+    }
+    /// Return the accepted-profile ensemble SVG path.
+    pub fn get_accepted_profile_file(&self,) -> PathBuf {
+         self.experiment_directory.join(
+            format!(
+                "accepted_profiles.svg"
+        ))
+    }
+
+    /// Return the profile occupancy heatmap SVG path.
+    pub fn get_profile_heatmap_file(&self,) -> PathBuf {
+         self.experiment_directory.join(
+            format!(
+                "profile_heatmap.svg"
+        ))
+    }
+
+
+
+
 }
+
+
+
+
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+     /// Convert string arguments to OS strings and invoke the argument parser for tests.
+    fn parse(arguments: &[&str]) -> Result<RunArguments, FilesystemError> {
+        parse_arguments(arguments.iter().map(OsString::from))
+    }
+
+    #[test]
+    /// Verify that parses flags in any order.
+    fn parses_flags_in_any_order() {
+        let args = parse(&["-s", "42", "-e", "3", "-f", "my run", "-r", "2000"])
+            .unwrap();
+        assert_eq!(args.folder, Some(OsString::from("my run")));
+        assert_eq!((args.repetitions, args.experiments, args.seed), (2000, 3, 42));
+        let args = parse(&["--folder", "long", "--repetitions", "2", "--experiments", "4",
+            "--seed", "5"]).unwrap();
+        assert_eq!((args.repetitions, args.experiments, args.seed), (2, 4, 5));
+    }
+
+    #[test]
+    /// Verify that preserves defaults and supports help and original folder argument.
+    fn preserves_defaults_and_supports_help_and_original_folder_argument() {
+        let args = parse(&[]).unwrap();
+        assert!(args.folder.is_none());
+        assert_eq!((args.repetitions, args.experiments, args.seed), (1000, 1, 0));
+        assert_eq!(parse(&["old_folder"]).unwrap().folder, Some("old_folder".into()));
+        assert!(matches!(parse(&["--help"]), Err(FilesystemError::Help)));
+        assert!(matches!(parse(&["-h"]), Err(FilesystemError::Help)));
+    }
+
+    #[test]
+    /// Verify that rejects missing invalid and unknown arguments.
+    fn rejects_missing_invalid_and_unknown_arguments() {
+        for args in [vec!["-r"], vec!["-r", "abc"], vec!["-e", "0"],
+            vec!["-s", "-1"], vec!["-r", "0"], vec!["-t"], vec!["--unknown"],
+            vec!["-f", "-r", "2"], vec!["one", "two"], vec!["one", "-f", "two"]] {
+            assert!(parse(&args).is_err(), "should reject {args:?}");
+        }
+    }
+
 
     /// Create a temporary working-directory fixture containing a minimal input file.
     fn temporary_starting_directory(label: &str) -> PathBuf {
@@ -204,14 +569,23 @@ mod tests {
         let starting_directory = temporary_starting_directory("named");
 
         let experiment_directory =
-            create_experiment_directory(&starting_directory, Some(OsStr::new("my_experiment")))
+            create_directory(&starting_directory.join("run"), Some("my_experiment".into()))
                 .unwrap();
 
         assert_eq!(
             experiment_directory,
             starting_directory.join("run/my_experiment")
         );
-        assert!(experiment_directory.join("tmp").is_dir());
+        let temporary_directory = experiment_directory.join("tmp");
+        fs::create_dir(&temporary_directory).unwrap();
+        for name in ["input.toml", "chron_input.toml"] {
+            let copied = move_input_file(
+                name, &starting_directory, &experiment_directory, &temporary_directory,
+            ).unwrap();
+            assert_eq!(copied, experiment_directory.join(name));
+            assert!(starting_directory.join(name).is_file());
+        }
+        assert!(temporary_directory.is_dir());
         assert_eq!(
             fs::read_to_string(experiment_directory.join("input.toml")).unwrap(),
             "[cube]\nx = 1.0\n"
@@ -230,7 +604,7 @@ mod tests {
         fs::create_dir(starting_directory.join("run")).unwrap();
         fs::create_dir(starting_directory.join("run/experiment_1")).unwrap();
 
-        let experiment_directory = create_experiment_directory(&starting_directory, None).unwrap();
+        let experiment_directory = create_directory(&starting_directory.join("run"), None).unwrap();
 
         assert_eq!(
             experiment_directory,
@@ -240,34 +614,49 @@ mod tests {
     }
 
     #[test]
-    /// Verify that rejects nested names and existing named experiments.
-    fn rejects_nested_names_and_existing_named_experiments() {
+    /// Verify that nested names and existing experiments fall back to automatic numbering.
+    fn nested_names_and_existing_experiments_use_automatic_numbering() {
         let starting_directory = temporary_starting_directory("invalid");
+        let run_directory = starting_directory.join("run");
 
-        let invalid =
-            create_experiment_directory(&starting_directory, Some(OsStr::new("parent/child")))
-                .unwrap_err();
-        assert!(matches!(invalid, FilesystemError::InvalidFolderName { .. }));
+        assert!(!validate_folder_name(OsStr::new("parent/child")));
+        let invalid = create_directory(&run_directory, Some("parent/child".into())).unwrap();
+        assert_eq!(invalid, run_directory.join("experiment_1"));
+        assert!(!run_directory.join("parent").exists());
 
-        create_experiment_directory(&starting_directory, Some(OsStr::new("existing"))).unwrap();
-        let existing =
-            create_experiment_directory(&starting_directory, Some(OsStr::new("existing")))
-                .unwrap_err();
-        assert!(matches!(existing, FilesystemError::Operation { .. }));
+        let named = create_directory(&run_directory, Some("existing".into())).unwrap();
+        assert_eq!(named, run_directory.join("existing"));
+        let existing = create_directory(&run_directory, Some("existing".into())).unwrap();
+        assert_eq!(existing, run_directory.join("experiment_2"));
+        assert!(named.is_dir());
 
         fs::remove_dir_all(starting_directory).unwrap();
     }
 
     #[test]
-    /// Verify that missing input does not consume an experiment number.
-    fn missing_input_does_not_consume_an_experiment_number() {
+    /// Verify that a missing input reports its source path and leaves the prepared directories.
+    fn missing_input_reports_source_path() {
         let starting_directory = temporary_starting_directory("missing_input");
-        fs::remove_file(starting_directory.join("input.toml")).unwrap();
+        let input_path = starting_directory.join("input.toml");
+        fs::remove_file(&input_path).unwrap();
+        let experiment_directory = create_directory(&starting_directory.join("run"), None).unwrap();
+        let temporary_directory = experiment_directory.join("tmp");
+        fs::create_dir(&temporary_directory).unwrap();
 
-        let error = create_experiment_directory(&starting_directory, None).unwrap_err();
+        let error = move_input_file(
+            "input.toml", &starting_directory, &experiment_directory, &temporary_directory,
+        ).unwrap_err();
 
-        assert!(matches!(error, FilesystemError::Operation { .. }));
-        assert!(!starting_directory.join("run").exists());
+        match error {
+            FilesystemError::Operation { action, path, source } => {
+                assert_eq!(action, "read input file");
+                assert_eq!(path, input_path);
+                assert_eq!(source.kind(), std::io::ErrorKind::InvalidInput);
+            }
+            other => panic!("unexpected error: {other:?}"),
+        }
+        assert!(temporary_directory.is_dir());
+        assert!(!experiment_directory.join("input.toml").exists());
         fs::remove_dir_all(starting_directory).unwrap();
     }
 }

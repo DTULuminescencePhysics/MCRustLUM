@@ -436,7 +436,7 @@ impl ElectronPlaces {
 #[derive(Debug, Clone,)]
 pub struct TrapParameters {
     /// Integer to keep track of what the trap type is
-    pub trap_type: String,
+    pub trap_type: usize,
     /// Energy separation between the localised ground and excited states, in eV.
     pub excited_energy_gap: Float,
     /// Attempt frequency for thermal excitation from ground to excited state, in s⁻¹.
@@ -467,7 +467,7 @@ impl TrapParameters {
     /// The caller must keep energies, frequencies, and length scales in the
     /// units described by [`TrapParameters`] and ensure they are physically valid.
     pub fn new(
-        trap_type: String,
+        trap_type: usize,
         excited_energy_gap: Float,
         s_frequency_e: Float,
         s_frequency_g: Float,
@@ -594,7 +594,9 @@ impl TrapDistributions {
 /// Use `get_parameters` to sample one physical record or
 /// `generate_multiple_parameters` for a population of records.
 pub struct TrapGenerator {
+    /// Base physical parameters for this trap family.
     parameters: TrapParameters, 
+    /// Optional sampling distributions applied when producing trap records.
     distributions:TrapDistributions,
 }
 
@@ -606,7 +608,7 @@ impl TrapGenerator {
     /// already match the simulation time and coordinate units. Sampling is
     /// deferred until `get_parameters`.
     pub fn new( 
-        trap_type: String,
+        trap_type: usize,
         excited_energy_gap: Float,
         s_frequency_e: Float,
         s_frequency_g: Float,
@@ -661,7 +663,7 @@ impl TrapGenerator {
     ///
     /// Every parameter uses its scalar value; no random distributions are attached.
     pub fn new_no_distribution( 
-        trap_type: String,
+        trap_type: usize,
         excited_energy_gap: Float,
         s_frequency_e: Float,
         s_frequency_g: Float,
@@ -694,7 +696,7 @@ impl TrapGenerator {
     /// Fetches the just the parameter values not using a distribution
     fn get_parameter_values_only(&self) -> TrapParameters {
          TrapParameters {
-            trap_type: self.parameters.trap_type.clone(),
+            trap_type: self.parameters.trap_type,
             excited_energy_gap: self.parameters.excited_energy_gap,
             s_frequency_e: self.parameters.s_frequency_e,
             s_frequency_g: self.parameters.s_frequency_g,
@@ -737,7 +739,7 @@ impl TrapGenerator {
 
 
         TrapParameters {
-            trap_type: p.trap_type.clone(),
+            trap_type: p.trap_type,
             excited_energy_gap: excited_energy_gap,
             s_frequency_e: resolve_parameter(
                 p.s_frequency_e,

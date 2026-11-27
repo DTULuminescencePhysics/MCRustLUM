@@ -6,11 +6,12 @@ license.workspace = true
 
 
 [dependencies]
-bincode = "1.3"
+bincode = "2.0"
+zstd = "0.14"
 common = { path = "../common" }
+toml = "0.8"
 csv = "1.3"
-flate2 = "1"
 plotters = "0.3.7"
 serde = { version = "1", features = ["derive"] }
-toml = "0.8"
-
+arrow = {version ="60.1", default-features = false}
+parquet = { version = "60.1", default-features = false, features = ["arrow", "zstd"] }

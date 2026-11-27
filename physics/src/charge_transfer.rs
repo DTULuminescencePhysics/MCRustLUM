@@ -12,7 +12,7 @@
 //! sampled lifetime.
 
 use rand::{Rng, RngExt,};
-use serde::{Deserialize, Serialize};
+
 use crate::rate_equation_inputs::{
     DelocalisedTransitionInputs, FillingTransitionInputs, LocalisedTransitionInputs,
 };
@@ -23,115 +23,17 @@ use crate::rate_equations::{retrapping_probability_by_r};
 use common::place_ids::{PlaceId};
 use common::numeric::{TimeFloat,Float};
 use common::random::generate_exponential_random;
-
+use common::results::{ElectronicState, Event,};
 
 
 
 
 /// Sentinel rate used internally for a transition pathway disabled by configuration.
-///
 /// Physical rates must be non-negative. [`TimedCandidate::find_shortest`]
 /// recognises this value and omits the candidate from the competition.
 
 /// Negative value so transition is ignored 
 pub const DISABLED_RATE: TimeFloat = -1.0;
-
-
-/// Localised state occupied immediately before a charge-transfer event.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ElectronicState {
-    /// Lower-energy trap state.
-    Ground,
-    /// Thermally populated excited trap state.
-    Excited,
-}
-
-/// Discrete state change produced by one kinetic Monte Carlo event.
-///
-/// Site identifiers refer to the trap and hole collections belonging to the
-/// same spatial realisation. Delocalised release is represented separately
-/// until its recombination or retrapping destination has been sampled.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Event {
-    /// An electron tunnels directly from a trap to a hole centre.
-    LocalisedRecombination {
-        /// Initially occupied electron trap.
-        source: PlaceId,
-        /// Hole centre consumed by recombination.
-        hole: PlaceId,
-        /// Trap state from which the electron tunnelled.
-        state: ElectronicState,
-    },
-    /// An electron tunnels directly between two localised traps.
-    LocalisedRetrapping {
-        /// Initially occupied electron trap.
-        source: PlaceId,
-        /// Initially empty trap that receives the electron.
-        destination: PlaceId,
-        /// Trap state from which the electron tunnelled.
-        state: ElectronicState,
-    },
-    /// An electron is thermally released from a trap into the conduction band.
-    Delocalised {
-        /// Trap that released the electron.
-        source: PlaceId,
-        /// Trap state from which the electron was released.
-        state: ElectronicState,
-    },
-    /// A conduction-band electron recombines at a hole centre.
-    DelocalisedRecombination {
-        /// Trap from which the electron entered the conduction band.
-        source: PlaceId,
-        /// Hole centre consumed by recombination.
-        hole: PlaceId,
-        /// Original ground or excited state of the released electron.
-        state: ElectronicState,
-    },
-    /// A conduction-band electron is captured by an empty trap.
-    DelocalisedRetrapping {
-        /// Trap from which the electron entered the conduction band.
-        source: PlaceId,
-        /// Empty trap that captures the electron.
-        destination: PlaceId,
-        /// Original ground or excited state of the released electron.
-        state: ElectronicState,
-    },
-    /// Filling chosen but no outcomes picked yet
-    FillingSelect,
-    /// Normal filling process where new trap and hole are added to the system
-    FillingStandard{
-        /// Destination identifier stored by the current filling branch.
-        ///
-        /// This is a trap ID for ordinary filling. The filling-time
-        /// recombination branch currently stores its consumed hole ID here.
-        trap: PlaceId,
-        /// Newly activated hole site selected by the filling model.
-        hole: PlaceId,
-    },
-    /// Filling process where a hole and trap are lost from the system 
-    FillingLoss{
-        /// Id of the trap lost from the system
-        trap: PlaceId,
-        /// Newly deactivated hole site selected by the filling model.
-        hole: PlaceId,
-    },
-    /// Filling process where a hole is lost and a hole is gained
-    FillingHoleOnly{
-        /// Newly deactivated hole site selected by the filling model.
-        hole_lost: PlaceId,
-        /// Newly activated hole site selected by the filling model.
-        hole_gain: PlaceId
-    },
-    /// Filling process where a trap is lost and a trap is gained
-    FillingTrapOnly{
-        /// Newly deactivated trap site selected by the filling model.
-        trap_lost: PlaceId,
-        /// Newly activated trap site selected by the filling model.
-        trap_gain: PlaceId
-    },
-    /// Profile boundary or initial sample with no charge-transfer event.
-    None,
-}
 
 
 /// One possible state transition and its Poisson rate in inverse seconds.
@@ -544,15 +446,4 @@ impl TimedCandidate {
     
 }
 
-/// Serializable snapshot emitted after a profile step or physical event.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct RecordedEvent {
-    /// Absolute profile time in seconds.
-    pub time: TimeFloat,
-    /// Fraction of traps occupied by electrons after the event.
-    pub fill: Float,
-    /// Profile temperature in kelvin after the event.
-    pub temperature: Float,
-    /// Physical transition applied at this time, or [`Event::None`] at a boundary.
-    pub event: Event,
-}
+

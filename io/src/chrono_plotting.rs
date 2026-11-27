@@ -7,6 +7,13 @@ use plotters::{coord::Shift, prelude::*};
 use std::{path::Path, str::FromStr};
 
 use crate::errors::PlotError;
+use crate::filesystem::FileSystemControl;
+use crate::temp_output_read_write::MeasurementReader;
+use crate::plotting::{Line, Plot};
+use common::quantities::Quantity;
+use common::units::{Dimension, Unit};
+use common::constants::metric::MetricAbbrev;
+use common::results::{TimeTempProfile, AcceptedProfile, AcceptanceInfo};
 use common::constants::{temperature::TemperatureUnit, time::TimeUnit};
 use common::numeric::{Float, TimeFloat};
 
@@ -94,20 +101,6 @@ impl Default for ProfileHeatmapOptions {
             logarithmic_colours: false,
         }
     }
-}
-
-/// Optional known time-temperature path overlaid on the inferred paths.
-#[derive(Debug, Clone, Copy)]
-pub struct ProfilePath<'a> {
-    /// Time coordinates in the profile time unit, paired with temperature coordinates.
-    pub times: &'a [TimeFloat],
-    /// Temperature coordinates paired with times, in the accompanying temperature unit.
-    pub temperatures: &'a [Float],
-}
-/// Coordinates needed to draw a stored chronology profile.
-pub trait ProfileCoordinates {
-    /// Borrow time and temperature slices in their stored coordinate units.
-    fn coordinates(&self) -> ProfilePath<'_>;
 }
 
 /// Parsed contents of `write_profile_grid_csv` output.
@@ -413,24 +406,24 @@ fn validate_options(output: &Path, options: &ProfileHeatmapOptions) -> Result<()
 /// Require finite paired overlay points with time ordering matching the grid unit.
 fn validate_overlay(
     output: &Path,
-    path: ProfilePath<'_>,
+    profile: TimeTempProfile,
     time_unit: TimeUnit,
 ) -> Result<(), PlotError> {
-    if path.times.len() != path.temperatures.len() || path.times.len() < 2 {
+    if profile.times.len() != profile.temps.len() || profile.times.len() < 2 {
         return Err(invalid(
             output,
             "real profile must contain matching time and temperature vectors with at least two points",
         ));
     }
-    if path.times.iter().any(|value| !value.is_finite())
-        || path.temperatures.iter().any(|value| !value.is_finite())
+    if profile.times.iter().any(|value| !value.is_finite())
+        || profile.temps.iter().any(|value| !value.is_finite())
     {
         return Err(invalid(output, "real profile contains a non-finite value"));
     }
     let correctly_ordered = if time_unit.is_ka_or_ma() {
-        path.times.windows(2).all(|times| times[0] > times[1])
+        profile.times.windows(2).all(|times| times[0] > times[1])
     } else {
-        path.times.windows(2).all(|times| times[0] < times[1])
+        profile.times.windows(2).all(|times| times[0] < times[1])
     };
     if !correctly_ordered {
         return Err(invalid(
@@ -445,31 +438,27 @@ fn validate_overlay(
 ///
 /// The optional path must use the same units recorded in the grid CSV.
 pub fn plot_profile_grid_heatmap(
-    csv_path: impl AsRef<Path>,
-    output_path: impl AsRef<Path>,
+    filesystem_control: &FileSystemControl,
     options: &ProfileHeatmapOptions,
-    real_profile: Option<ProfilePath<'_>>,
+    real_profile: Option<TimeTempProfile>,
     
 ) -> Result<(), PlotError> {
-    let csv_path = csv_path.as_ref();
-    let output_path = output_path.as_ref();
-    validate_options(output_path, options)?;
-    let grid = read_profile_grid_csv(csv_path)?;
+
+  
+    validate_options(&filesystem_control.get_profile_heatmap_file(), options)?;
+    let grid = read_profile_grid_csv(filesystem_control.get_chronology_grid_file())?;
     validate_overlay(
-        output_path,
-        ProfilePath {
-            times: &grid.best_fit_times,
-            temperatures: &grid.best_fit_temperatures,
-        },
+        &filesystem_control.get_chronology_grid_file(),
+        TimeTempProfile { times: grid.best_fit_times.clone(), temps: grid.best_fit_temperatures.clone() },
         grid.time_unit,
     )?;
-    if let Some(profile) = real_profile {
-        validate_overlay(output_path, profile, grid.time_unit)?;
+    if let Some(profile) = &real_profile {
+        validate_overlay(&filesystem_control.get_chronology_grid_file(), profile.clone(), grid.time_unit)?;
     }
-
-    let root = BitMapBackend::new(output_path, (options.width, options.height)).into_drawing_area();
+    let path = filesystem_control.get_profile_heatmap_file();
+    let root = SVGBackend::new(&path, (options.width, options.height)).into_drawing_area();
     root.fill(&WHITE)
-        .map_err(|error| draw_error(output_path, error))?;
+        .map_err(|error| draw_error(&filesystem_control.get_profile_heatmap_file(), error))?;
     let (plot_area, scale_area) = root.split_horizontally(options.width.saturating_sub(105));
 
     let caption = format!(
@@ -485,7 +474,7 @@ pub fn plot_profile_grid_heatmap(
             grid.time_start..grid.time_end,
             grid.temperature_min..grid.temperature_max,
         )
-        .map_err(|error| draw_error(output_path, error))?;
+        .map_err(|error| draw_error(&filesystem_control.get_profile_heatmap_file(), error))?;
 
     chart
         .configure_mesh()
@@ -495,7 +484,7 @@ pub fn plot_profile_grid_heatmap(
             grid.temperature_unit
         ))
         .draw()
-        .map_err(|error| draw_error(output_path, error))?;
+        .map_err(|error| draw_error(&filesystem_control.get_profile_heatmap_file(), error))?;
 
     let maximum_probability = 0.10;
     let time_width = grid.time_width();
@@ -520,7 +509,7 @@ pub fn plot_profile_grid_heatmap(
                 )
             })
         }))
-        .map_err(|error| draw_error(output_path, error))?;
+        .map_err(|error| draw_error(&filesystem_control.get_profile_heatmap_file(), error))?;
 
     let band_colours = [
         BLACK,
@@ -563,7 +552,7 @@ pub fn plot_profile_grid_heatmap(
                     polygon,
                     colour.mix(0.06).filled(),
                 )))
-                .map_err(|error| draw_error(output_path, error))?;
+                .map_err(|error| draw_error(&filesystem_control.get_profile_heatmap_file(), error))?;
             if run_index == 0 {
                 series.label(band.label.clone()).legend(move |(x, y)| {
                     PathElement::new([(x, y), (x + 20, y)], colour.stroke_width(5))
@@ -577,7 +566,7 @@ pub fn plot_profile_grid_heatmap(
                     5,
                     colour.stroke_width(5),
                 ))
-                .map_err(|error| draw_error(output_path, error))?;
+                .map_err(|error| draw_error(&filesystem_control.get_profile_heatmap_file(), error))?;
             chart
                 .draw_series(DashedLineSeries::new(
                     run.iter().map(|&(time, _, upper)| (time, upper)),
@@ -585,7 +574,7 @@ pub fn plot_profile_grid_heatmap(
                     5,
                     colour.stroke_width(5),
                 ))
-                .map_err(|error| draw_error(output_path, error))?;
+                .map_err(|error| draw_error(&filesystem_control.get_profile_heatmap_file(), error))?;
         }
     }
 
@@ -608,7 +597,7 @@ pub fn plot_profile_grid_heatmap(
         }
         let series = chart
             .draw_series(LineSeries::new(run.iter().copied(), median_colour.stroke_width(5)))
-            .map_err(|error| draw_error(output_path, error))?;
+            .map_err(|error| draw_error(&filesystem_control.get_profile_heatmap_file(), error))?;
         if run_index == 0 {
             series
                 .label("Median path")
@@ -625,7 +614,7 @@ pub fn plot_profile_grid_heatmap(
                 .zip(grid.best_fit_temperatures.iter().copied()),
             best_fit_colour.stroke_width(4),
         ))
-        .map_err(|error| draw_error(output_path, error))?
+        .map_err(|error| draw_error(&filesystem_control.get_profile_heatmap_file(), error))?
         .label("Best-fit profile")
         .legend(move |(x, y)| {
             PathElement::new([(x, y), (x + 20, y)], best_fit_colour.stroke_width(4))
@@ -638,12 +627,12 @@ pub fn plot_profile_grid_heatmap(
                     .times
                     .iter()
                     .copied()
-                    .zip(profile.temperatures.iter().copied()),
+                    .zip(profile.temps.iter().copied()),
                 12,
                 6,
                 BLUE.stroke_width(4),
             ))
-            .map_err(|error| draw_error(output_path, error))?
+            .map_err(|error| draw_error(&filesystem_control.get_profile_heatmap_file(), error))?
             .label("Known profile")
             .legend(|(x, y)| {
                 EmptyElement::at((x, y))
@@ -657,10 +646,10 @@ pub fn plot_profile_grid_heatmap(
         .background_style(WHITE.mix(0.85))
         .border_style(BLACK)
         .draw()
-        .map_err(|error| draw_error(output_path, error))?;
-    draw_probability_scale(&scale_area, output_path, maximum_probability)?;
+        .map_err(|error| draw_error(&filesystem_control.get_profile_heatmap_file(), error))?;
+    draw_probability_scale(&scale_area, &filesystem_control.get_profile_heatmap_file(), maximum_probability)?;
     root.present()
-        .map_err(|error| draw_error(output_path, error))
+        .map_err(|error| draw_error(&filesystem_control.get_profile_heatmap_file(), error))
 }
 
 /// Map a clamped intensity in `0..=1` through the blue-to-red heatmap colour stops.
@@ -731,24 +720,16 @@ where
 /// Draw all accepted profiles, highlighting frequentist p-values >= 0.5.
 ///
 /// The known profile must use the units stored in the input file.
-pub fn plot_accepted_profiles<P>(
-    input_path: impl AsRef<Path>,
-    output_path: impl AsRef<Path>,
-    known_profile: Option<ProfilePath<'_>>,
+pub fn plot_accepted_profiles(
+    filesystem_control: &FileSystemControl,
+    known_profile: Option<TimeTempProfile>,
 ) -> Result<(), Box<dyn std::error::Error>>
-where
-    P: serde::de::DeserializeOwned + ProfileCoordinates,
 {
-    use crate::chrono_outputs::{
-        read_all_chrono_batches, AcceptedProfile, AcceptanceInfo,
-    };
+    
+    let mut reader: MeasurementReader<AcceptedProfile> = MeasurementReader::create(filesystem_control.get_temporary_chronology_file())?;
 
-    let input_path = input_path.as_ref();
-    let output_path = output_path.as_ref();
-
-    let reader = read_all_chrono_batches::<AcceptedProfile<P>>(input_path)?;
-    let time_unit = reader.time_unit;
-    let temp_unit = reader.temp_unit;
+    let time_unit = reader.time_units;
+    let temp_unit = reader.temp_units;
 
     let mut time_min = TimeFloat::INFINITY;
     let mut time_max = TimeFloat::NEG_INFINITY;
@@ -756,157 +737,68 @@ where
     let mut temp_max = Float::NEG_INFINITY;
     let mut count = 0_u64;
 
-    // First pass: validate profiles and find bounds.
-    {
-        let mut include = |profile: ProfilePath<'_>| -> Result<(), PlotError> {
-            validate_overlay(input_path, profile, time_unit)?;
-
-            for &time in profile.times {
-                time_min = time_min.min(time);
-                time_max = time_max.max(time);
-            }
-            for &temperature in profile.temperatures {
-                temp_min = temp_min.min(temperature);
-                temp_max = temp_max.max(temperature);
-            }
-            Ok(())
-        };
-
-        for batch in reader {
-            for record in batch? {
-                include(record.profile.coordinates())?;
-                count += 1;
-            }
+    let mut lines: Vec<Line> = Vec::new();
+    while let Some(accepted_profile) = reader.next_record()? {
+        for time in &accepted_profile.profile.times {
+                time_min = time_min.min(*time);
+                time_max = time_max.max(*time);
         }
-
-        if let Some(profile) = known_profile {
-            include(profile)?;
+        for temperature in &accepted_profile.profile.temps {
+            temp_min = temp_min.min(*temperature);
+            temp_max = temp_max.max(*temperature);
         }
+        let x = Quantity{value: accepted_profile.profile.times.clone(), unit: Unit { metric: MetricAbbrev::STANDARD, dimension: Dimension::Time { kind: time_unit.clone() } }, distribute: false, function: None};
+        let y = Quantity{value: accepted_profile.profile.temps.clone(), unit: Unit { metric: MetricAbbrev::STANDARD, dimension: Dimension::Temperature { kind: temp_unit.clone() } }, distribute: false, function: None};
+
+        let mut line = Line::new(&x, &y,1.0,Some("Other accepted profiles".into()))?;
+        count += 1;
+        if matches!(
+            &accepted_profile.acceptance,
+            AcceptanceInfo::Frequentist { p_test }
+                if *p_test >= 0.5
+        ){
+            line.update_colour( RGBColor(0, 150, 0));
+            line.update_label( "Frequentist p >= 0.5");
+        }else{
+            line.update_opacity(0.5);
+        }
+         lines.push(line);
     }
+
+    if let Some(profile) = known_profile {
+        for time in &profile.times {
+                time_min = time_min.min(*time);
+                time_max = time_max.max(*time);
+        }
+        for temperature in &profile.temps {
+            temp_min = temp_min.min(*temperature);
+            temp_max = temp_max.max(*temperature);
+        }
+        let x = Quantity{value: profile.times.clone(), unit: Unit { metric: MetricAbbrev::STANDARD, dimension: Dimension::Time { kind: time_unit.clone() } }, distribute: false, function: None};
+        let y = Quantity{value: profile.temps.clone(), unit: Unit { metric: MetricAbbrev::STANDARD, dimension: Dimension::Temperature { kind: temp_unit.clone() } }, distribute: false, function: None};
+        let mut line = Line::new(&x, &y,1.0,Some("Known Profile".into()))?;
+        line.update_colour(RGBColor(0, 0, 255));
+        lines.push(line)
+    }
+    
 
     if count == 0 {
-        return Err(invalid(input_path, "no accepted profiles were found").into());
+        return Err(invalid(&filesystem_control.get_temporary_chronology_file(), "no accepted profiles were found").into());
     }
 
-    // Pad the axes, including constant-temperature profiles.
-    let time_padding = (time_max - time_min) * 0.02;
-    let temp_padding = ((temp_max - temp_min) * 0.05).max(1.0);
+    let temp = Quantity{value: vec![temp_min, temp_max], unit: Unit { metric: MetricAbbrev::STANDARD, dimension: Dimension::Temperature { kind: temp_unit.clone() } }, distribute: false, function: None};
 
-    time_min -= time_padding;
-    time_max += time_padding;
-    temp_min -= temp_padding;
-    temp_max += temp_padding;
+    let time = if time_unit.is_ka_or_ma() {
+        Quantity{value: vec![time_max, time_min], unit: Unit { metric: MetricAbbrev::STANDARD, dimension: Dimension::Time { kind: time_unit.clone() } }, distribute: false, function: None}
 
-    let time_range = if time_unit.is_ka_or_ma() {
-        time_max..time_min
     } else {
-        time_min..time_max
+        Quantity{value: vec![time_min, time_max], unit: Unit { metric: MetricAbbrev::STANDARD, dimension: Dimension::Time { kind: time_unit.clone() } }, distribute: false, function: None}
     };
 
-    let root =
-        BitMapBackend::new(output_path, (1200, 800)).into_drawing_area();
-    root.fill(&WHITE)?;
+    let plot = Plot::new(filesystem_control.get_accepted_profile_file(), 1200, 800, &time, None, &temp, None, lines, None, true)?;
 
-    let mut chart = ChartBuilder::on(&root)
-        .caption(
-            format!("Time-temperature paths ({count} accepted profiles)"),
-            ("sans-serif", 28),
-        )
-        .margin(20)
-        .x_label_area_size(55)
-        .y_label_area_size(75)
-        .build_cartesian_2d(time_range, temp_min..temp_max)?;
-
-    chart
-        .configure_mesh()
-        .x_desc(format!("Time ({time_unit})"))
-        .y_desc(format!("Temperature ({temp_unit})"))
-        .draw()?;
-
-    let grey = RGBColor(160, 160, 160);
-    let green = RGBColor(0, 150, 0);
-
-    // Draw grey first, then green so highlighted paths remain visible.
-    for highlight in [false, true] {
-        let reader =
-            read_all_chrono_batches::<AcceptedProfile<P>>(input_path)?;
-        let mut labelled = false;
-
-        for batch in reader {
-            for record in batch? {
-                let is_green = matches!(
-                    &record.acceptance,
-                    AcceptanceInfo::Frequentist { p_test }
-                        if *p_test >= 0.5
-                );
-
-                if is_green != highlight {
-                    continue;
-                }
-
-                let profile = record.profile.coordinates();
-                let colour = if highlight { green } else { grey };
-
-                // Same segment rendering as plot_time_temperature.
-                let series = chart.draw_series(
-                    profile.times.windows(2)
-                        .zip(profile.temperatures.windows(2))
-                        .map(|(times, temperatures)| {
-                            PathElement::new(
-                                [
-                                    (times[0], temperatures[0]),
-                                    (times[1], temperatures[1]),
-                                ],
-                                colour.stroke_width(2),
-                            )
-                        }),
-                )?;
-
-                if !labelled {
-                    series
-                        .label(if highlight {
-                            "Frequentist p >= 0.5"
-                        } else {
-                            "Other accepted profiles"
-                        })
-                        .legend(move |(x, y)| {
-                            PathElement::new(
-                                [(x, y), (x + 20, y)],
-                                colour.stroke_width(2),
-                            )
-                        });
-                    labelled = true;
-                }
-            }
-        }
-    }
-
-    // Draw the known profile last.
-    if let Some(profile) = known_profile {
-        chart
-            .draw_series(DottedLineSeries::new(
-                profile.times.iter().copied()
-                    .zip(profile.temperatures.iter().copied()),
-                0,
-                8,
-                |point| Circle::new(point, 2, BLUE.filled()),
-            ))?
-            .label("Known profile")
-            .legend(|(x, y)| {
-                EmptyElement::at((x, y))
-                    + Circle::new((0, 0), 2, BLUE.filled())
-                    + Circle::new((8, 0), 2, BLUE.filled())
-                    + Circle::new((16, 0), 2, BLUE.filled())
-            });
-    }
-
-    chart
-        .configure_series_labels()
-        .background_style(WHITE.mix(0.9))
-        .border_style(BLACK)
-        .draw()?;
-
-    root.present()?;
+    plot.generate_plot()?;
+   
     Ok(())
 }
 
@@ -948,8 +840,16 @@ mod tests {
     #[test]
     /// Verify that reads quantiles and renders reverse time heatmap.
     fn reads_quantiles_and_renders_reverse_time_heatmap() {
-        let csv_path = temporary_path("csv");
-        let png_path = temporary_path("png");
+        let directory = temporary_path("dir");
+        fs::create_dir(&directory).unwrap();
+        let filesystem = FileSystemControl {
+            temporary_directory: directory.join("tmp"),
+            input_file: directory.join("input.toml"),
+            chron_input_file: None,
+            experiment_directory: directory.clone(),
+        };
+        let csv_path = filesystem.get_chronology_grid_file();
+        let svg_path = filesystem.get_profile_heatmap_file();
         fs::write(
             &csv_path,
             "3\n2,0,Ka annum\n0,3,Celsius\n2,0\n0.5,2.5\n0,1\n1,2\n2,0\n",
@@ -962,18 +862,17 @@ mod tests {
         assert_eq!(grid.column_quantile(0, 0.5), Some(0.5));
 
         plot_profile_grid_heatmap(
-            &csv_path,
-            &png_path,
+            &filesystem,
             &ProfileHeatmapOptions::default(),
-            Some(ProfilePath {
-                times: &[2.0, 0.0],
-                temperatures: &[0.5, 2.5],
+            Some(TimeTempProfile {
+                times: vec![2.0, 0.0],
+                temps: vec![0.5, 2.5],
             }),
         )
         .unwrap();
 
-        assert!(fs::metadata(&png_path).unwrap().len() > 0);
-        fs::remove_file(csv_path).unwrap();
-        fs::remove_file(png_path).unwrap();
+        let svg = fs::read_to_string(svg_path).unwrap();
+        assert!(svg.contains("<svg"));
+        fs::remove_dir_all(directory).unwrap();
     }
 }

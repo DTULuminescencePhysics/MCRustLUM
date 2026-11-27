@@ -8,15 +8,16 @@
 //! and flush accepted profiles to the configured compressed output file.
 
 use rand::Rng;
-use std::path::Path;
 
-use crate::profiles::{ProfileType, TimeTempProfile,MoveKind};
+use crate::profiles::{ProfileType, generate_profile, MoveKind};
 use crate::acceptance::{AcceptanceConstructor, AcceptorType};
 use crate::burn_in::BurnInApparatus;
 use common::constants::{temperature::TemperatureUnit,time::TimeUnit};
 use common::random::get_std_rng_for_rep;
+use common::results::TimeTempProfile;
 use io::chrono_inputs::ChronologyInputs;
 use io::inputs::ResolvedExperiment;
+use io::filesystem::FileSystemControl;
 use mc::system_setup::MonteCarloSimulation;
 
 
@@ -68,14 +69,14 @@ impl ChronologyExperiment {
     /// The current Bayesian walk profile is updated by acceptance; remaining
     /// records are flushed on success. Generation, simulation, and I/O errors propagate.
     pub fn run_experiment(
-        &mut self, 
+        &mut self,
+        filesystem_control: &FileSystemControl,
         trial_num: usize, 
-        output_directory: impl AsRef<Path>, 
         current_profile: &mut Option<TimeTempProfile>, 
         rng: &mut impl Rng
     ) -> Result<(), String> 
     {
-        self.acceptor.set_output_file(output_directory, self.time_unit, self.temp_unit)?;
+        self.acceptor.set_output_file(filesystem_control, self.time_unit, self.temp_unit)?;
 
         let mut acct_cnt:usize = 0;
 
@@ -87,7 +88,7 @@ impl ChronologyExperiment {
                         continue
                         },
                 Some(trial_profile) =>{
-                    let profile = trial_profile.generate_profile(self.time_unit)?;
+                    let profile = generate_profile(&trial_profile, self.time_unit)?;
                     let result = self.monte_carlo.run_to_final_ratio_only(profile, num)?;
                     acct_cnt += self.acceptor.accept_reject_profile(
                                                 trial_profile,
@@ -105,7 +106,7 @@ impl ChronologyExperiment {
            
         }
         self.acceptor.final_write_check()?;
-
+      
         Ok(())
 
     }
@@ -139,7 +140,7 @@ impl ChronologyExperiment {
         match trial_profile {
             None =>  return Err("Burn-in failed unable to generate a starting profile".to_string()),
             Some(trial_profile) => {
-                let profile= trial_profile.generate_profile(self.time_unit)?;
+                let profile= generate_profile(&trial_profile, self.time_unit)?;
                 let result = self.monte_carlo.run_to_final_ratio_only(profile, 0)?;
                 let _ = self.acceptor.accept_reject_profile(
                         trial_profile,
@@ -167,7 +168,7 @@ impl ChronologyExperiment {
                     continue
                 }
                 
-                let profile = trial_profile.generate_profile(self.time_unit)?;
+                let profile = generate_profile(&trial_profile, self.time_unit)?;
                 let result = self.monte_carlo.run_to_final_ratio_only(profile, mc_trial_num)?;
              
 
@@ -221,6 +222,7 @@ impl ChronologyExperiment {
     /// is written under the existing `tmp/` directory; errors propagate.
     pub fn run(
         &mut self, 
+        filesystem_control: &FileSystemControl,
         inputs: &ChronologyInputs, 
         trial_num: usize, 
         seed: usize,
@@ -234,7 +236,7 @@ impl ChronologyExperiment {
 
         }else { None};
 
-        self.run_experiment(trial_num, Path::new("tmp"), &mut current_profile, &mut rng)
+        self.run_experiment(filesystem_control, trial_num, &mut current_profile, &mut rng)
         
     }
 

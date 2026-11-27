@@ -17,15 +17,20 @@ use common::units::{Dimension, Unit};
 use common::quantities::Quantity;
 
 
+/// Internal validation result carrying a descriptive configuration error.
 type InputResult<T> = Result<T, String>;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 /// Ordered experiment names and default references to shared geometry, profiles, and transitions.
 struct SharedSettings {
+    /// Named experiment sections to resolve, in execution order.
     experiment_list: Vec<String>,
+    /// Default named geometry for experiments without an override.
     cube: String,
+    /// Default named thermal-history definition.
     time_temperature: String,
+    /// Default named transition selection.
     transitions: String,
 }
 
@@ -35,13 +40,20 @@ struct SharedSettings {
 ///
 /// Optional cube, profile, and transition names override shared defaults.
 struct ExperimentDefinition {
+    /// Name of the filling-parameter definition.
     filling: String,
+    /// Name of the capture-band definition.
     band: String,
+    /// Trap-family definition names in the order used for runtime family indices.
     trap_types: Vec<String>,
+    /// Minimum total trap population requested for density-based geometry generation.
     total_traps: usize,
     // Missing values inherit the shared setting.
+    /// Optional geometry name overriding the shared default.
     cube: Option<String>,
+    /// Optional thermal-history name overriding the shared default.
     time_temperature: Option<String>,
+    /// Optional transition-selection name overriding the shared default.
     transitions: Option<String>,
 }
 

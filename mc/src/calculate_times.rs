@@ -7,7 +7,7 @@
 //! At each profile state, the engine constructs every enabled microscopic
 //! pathway, samples an exponential waiting time for each independent 
 //! process, and advances to the shortest lifetime. The temperature profile's
-//! maximum step competes as an inert [`physics::charge_transfer::Event::None`]
+//! maximum step competes as an inert [`common::results::Event::None`]
 //! candidate so rates are
 //! rebuilt whenever temperature changes by one kelvin or a control-point
 //! boundary is reached.
@@ -15,10 +15,12 @@ use rand::{Rng, RngExt};
 use std::path::Path;
 use common::place_ids::{PlaceAvailability, PlaceId};
 use common::numeric::Float;
+use common::results::{
+    ElectronicState, Event, RecordedEvent
+};
 use physics::charge_transfer::{
-    ElectronicState, Event, 
     Candidate, ReciprocalCandidate, 
-    TimedCandidate, RecordedEvent};
+    TimedCandidate};
 use physics::charge_transfer::{
     delocalised_candidates, localised_recombination_candidates,
     localised_retrapping_candidates, filling_candidate, gaussian_kernel, 
@@ -28,8 +30,8 @@ use physics::crystal::Cube;
 use physics::rate_equation_inputs::FillingTransitionInputs;
 use physics::rate_equation_selection::Transitions;
 use physics::time_temperature::TimeTemperature;
-use io::outputs::append_monte_carlo_experiment_batch_to_file;
 
+use io::temp_output_read_write::MeasurementWriter;
 
 
 /// Sample all enabled events and update the current minimum lifetime.
@@ -771,16 +773,16 @@ pub fn run_standard(
     time_temperature: &mut TimeTemperature,
     cube: &Cube,
     transitions: &Transitions,
-    output_file: &Path,
-    mut results: Vec<RecordedEvent>,
+    output: &mut MeasurementWriter<RecordedEvent>,
     rng: &mut impl Rng,
 ) -> Result<(), String> {
-    results.push(RecordedEvent {
+    output.push(RecordedEvent {
                     time: time_temperature.current_time(),
                     fill: trap_places.fill_ratio(),
                     temperature: time_temperature.current_temperature(),
                     event: Event::None,
-                });
+                    place_1:0, place_2: 0
+    }).map_err(|error| error.to_string())?;
     
 
     while time_temperature.current_max_dt() != 0.0 {
@@ -812,24 +814,28 @@ pub fn run_standard(
                     cube,
                     rng,
                 )?;
-                results.push(RecordedEvent {
-                    time: time_temperature.current_time(),
-                    fill: trap_places.fill_ratio(),
-                    temperature: time_temperature.current_temperature(),
-                    event: applied_event,
-                });
-
-        if results.len() == results.capacity() {
-            append_monte_carlo_experiment_batch_to_file(output_file, &results)
-                .map_err(|error| error.to_string())?;
-            results.clear();
-        }
-    }
-
-    if results.len() != 0 {
-        append_monte_carlo_experiment_batch_to_file(output_file, &results)
-            .map_err(|error| error.to_string())?;
-        results.clear();
+                let ids = applied_event.get_place_ids();
+                let trap_1 = match ids.0 {
+                    Some(id) => {
+                        Some(trap_parameters.get(id).trap_type)
+                    },
+                    None => None
+                };
+                let trap_2 = match ids.1 {
+                    Some(id) => {
+                        Some(trap_parameters.get(id).trap_type)
+                    },
+                    None => None
+                };
+                output.push(RecordedEvent::new(
+                    time_temperature.current_time(),  
+                    trap_places.fill_ratio(), 
+                    time_temperature.current_temperature(), 
+                    applied_event, 
+                    trap_1, 
+                    trap_2)
+                ).map_err(|error| error.to_string())?;
+        
     }
 
     Ok(())
@@ -918,7 +924,7 @@ mod tests {
     /// Construct representative trap parameters for event-selection tests.
     fn parameters() -> TrapParameterLayout {
         TrapParameterLayout::Uniform{parameters: TrapParameters::new(
-            "trap 1".to_string(),
+            1,
             0.1, 
             1.0e12, 
             1.0e12, 

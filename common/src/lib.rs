@@ -22,4 +22,5 @@ pub mod quantities;
 pub mod place_ids;
 /// Deterministic base-seed handling and independent repetition generators.
 pub mod random;
-
+/// Holds structs that can be outputted to results files
+pub mod results;

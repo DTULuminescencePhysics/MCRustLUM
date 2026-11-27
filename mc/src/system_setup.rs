@@ -4,6 +4,9 @@
 
 //! Creation and per-iteration reset of Monte Carlo state.
 use std::path::Path;
+use common::constants::temperature::TemperatureUnit;
+use common::constants::time;
+use common::results::RecordedEvent;
 use rayon::prelude::*;
 // use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -14,11 +17,12 @@ use physics::rate_equation_selection::Transitions;
 use physics::time_temperature::TimeTemperature;
 use physics::trap_hole_band_tail::{TrapGenerator, ReTrapParameterLayout};
 use physics::rate_equation_inputs::FillingTransitionInputs;
+use io::filesystem::FileSystemControl;
 use io::inputs::{CubeDefinition, 
     ResolvedExperiment, TimeTemperatureDefinition, TrapDefinition, BandDefinition, 
     FillingDefinition, TransitionDefinition};
 
-
+use io::temp_output_read_write::MeasurementWriter;
 
 /// State shared by the repetitions and experiments in one Monte Carlo run.
 ///
@@ -217,9 +221,10 @@ impl MonteCarloSimulation {
 
        Ok(trap_information
             .iter()
-            .map(|(name,trap_info)|{
+            .enumerate()
+            .map(|(index, (_,trap_info))|{
                 TrapGenerator::new(
-                    name.clone(), 
+                    index, 
                     trap_info.ground_to_excited_state_energy.value, 
                     trap_info.s_ground_to_excited_frequency.value, 
                     trap_info.s_excited_to_ground_frequency.value, 
@@ -273,78 +278,77 @@ impl MonteCarloSimulation {
         self.time_temperature[i].reset();
     }
 
-    /// Run every configured experiment and repetition.
-    ///
-    /// Every repetition receives a newly generated random spatial realization
-    /// together with a reset copy of the time/temperature profile.
-    pub fn run(&mut self) -> Result<(), String> {
-        self.run_to_directory(Path::new("tmp"))
-    }
-
+    
     /// Run every configured experiment and repetition, placing temporary
     /// result files in `output_directory`.
-    pub fn run_to_directory(&mut self, output_directory: impl AsRef<Path>) -> Result<(), String> {
-        let output_directory = output_directory.as_ref();
-        let batch_capacity: usize = 100;
+    pub fn run_to_directory(&mut self, filesystem_control: &FileSystemControl) -> Result<(), String> {
+        
+        let batch_capacity: usize = 1000;
 
         // Keep experiments sequential. Only the repetitions for the current
         // experiment are distributed across the Rayon thread pool.
         for experiment_index in 0..self.experiments {
             let cube = &self.cubes[experiment_index];
             
-
             (0..self.repetitions)
                 .into_par_iter()
-                .try_for_each(|repetition_index| {
-                    let output_path = output_directory.join(format!(
-                        "experiment_results_{experiment_index}_{repetition_index}.bin.gz"
-                    ));
+                .try_for_each(|repetition_index| -> Result<(), String>
+            {
+                let mut time_temperature = self.time_temperature[experiment_index].clone();
+                time_temperature.reset();
+                let time_unit = time_temperature.time_unit.clone();
+                // Unique across all experiment/repetition pairs.
+                let random_repetition = experiment_index * self.repetitions + repetition_index;
+                let mut filling = self.filling[experiment_index];
 
-                    let mut time_temperature = self.time_temperature[experiment_index].clone();
-                    time_temperature.reset();
-
-                    // Unique across all experiment/repetition pairs.
-                    let random_repetition = experiment_index * self.repetitions + repetition_index;
-                    let mut filling = self.filling[experiment_index];
-
-                    let mut experiment = MCExperiment::initialise(
-                        cube,
-                        &self.initial_traps[experiment_index],
-                        &self.initial_holes[experiment_index],
-                        &self.trap_generators[experiment_index],
-                        self.retrapping[experiment_index],
-                        &mut filling,
-                        time_temperature,
-                        &random_repetition,
+                let mut experiment = MCExperiment::initialise(
+                    cube,
+                    &self.initial_traps[experiment_index],
+                    &self.initial_holes[experiment_index],
+                    &self.trap_generators[experiment_index],
+                    self.retrapping[experiment_index],
+                    &mut filling,
+                    time_temperature,
+                    &random_repetition,
+                )
+                .map_err(|error| {
+                    format!(
+                        "could not initialise experiment {} of {}, repetition {} of {}: {error}",
+                        experiment_index + 1,
+                        self.experiments,
+                        repetition_index + 1,
+                        self.repetitions,
                     )
-                    .map_err(|error| {
-                        format!(
-                            "could not initialise experiment {} of {}, repetition {} of {}: {error}",
-                            experiment_index + 1,
-                            self.experiments,
-                            repetition_index + 1,
-                            self.repetitions,
-                        )
-                    })?;
-                   
-
-                    experiment
-                        .run(
-                            cube,
-                            &self.transitions[experiment_index],
-                            &output_path,
-                            &batch_capacity,
-                        )
-                        .map_err(|error| {
-                            format!(
-                                "experiment {} of {}, repetition {} of {} failed: {error}",
-                                experiment_index + 1,
-                                self.experiments,
-                                repetition_index + 1,
-                                self.repetitions,
-                            )
-                        })
                 })?;
+
+                let mut output:MeasurementWriter<RecordedEvent> = MeasurementWriter::create(
+                    filesystem_control.get_temp_mc_file(
+                    experiment_index, 
+                    repetition_index),
+                    batch_capacity,
+                    &time_unit,
+                    TemperatureUnit::Kelvin
+                )
+                .map_err(|error| error.to_string())?;
+                   
+                experiment.run(
+                    cube,
+                    &self.transitions[experiment_index],
+                    &mut output,
+                )
+                .map_err(|error| {
+                    format!(
+                        "experiment {} of {}, repetition {} of {} failed: {error}",
+                        experiment_index + 1,
+                        self.experiments,
+                        repetition_index + 1,
+                        self.repetitions,
+                    )
+                })?;
+                output.finish().map_err(|error| error.to_string())?;
+                Ok(())
+            })?;
+                
         }
 
         Ok(())
@@ -527,16 +531,21 @@ mod tests {
         let output_directory = temporary_output_directory("simulation");
         fs::create_dir(&output_directory).unwrap();
 
-        simulation.run_to_directory(&output_directory).unwrap();
+        let filesystem = FileSystemControl {
+            temporary_directory: output_directory.join("tmp"),
+            input_file: output_directory.join("input.toml"),
+            chron_input_file: None,
+            experiment_directory: output_directory.clone(),
+        };
+        fs::create_dir(filesystem.get_tmp()).unwrap();
+        simulation.run_to_directory(&filesystem).unwrap();
 
         for repetition_index in 0..3 {
-            let output_file = output_directory.join(format!(
-                "experiment_results_0_{repetition_index}.bin.gz"
-            ));
+            let output_file = filesystem.get_temp_mc_file(0, repetition_index);
             assert!(output_file.is_file());
             fs::remove_file(output_file).unwrap();
         }
-        fs::remove_dir(output_directory).unwrap();
+        fs::remove_dir_all(output_directory).unwrap();
     }
 
     #[test]

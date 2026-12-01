@@ -6,8 +6,8 @@
 # from the corresponding structure in io/src/inputs.rs.
 
 [shared_settings]
-experiment_list = ["experiment_5","experiment_1","experiment_3","experiment_4"]
-time_temperature = "i"
+experiment_list = ["experiment_1","experiment_2","experiment_3","experiment_4"]
+time_temperature = "iii"
 cube = "cube_1"
 transitions = "all"
 
@@ -91,11 +91,8 @@ times =        {value = [  0.5, 0.18 ,  0.0], unit = "ma"}
 temperatures = {value = [100.0, 100.0, 25.0], unit = "celsius"}
 [time_temperature.iv]
 times =        {value = [  0.5,  0.21, 0.19,  0.1, 0.09,  0.0], unit = "ma"}
-temperatures = {value = [25.0, 25.0], unit = "celsius"}
+temperatures = {value = [130.0, 130.0, 80.0, 80.0, 25.0, 25.0], unit = "celsius"}
 [time_temperature.v]
-times =        {value = [130.0, 130.0, 80.0, 80.0, 25.0, 25.0], unit = "ma"}
-temperatures = {value = [25.0, 25.0], unit = "celsius"}
-[time_temperature.vi]
 times =        {value = [  0.5,   0.3,  0.29,   0.2, 0.19,  0.1, 0.09, 0.02,  0.0], unit = "ma"}
 temperatures = {value = [140.0, 140.0, 100.0, 100.0, 80.0, 80.0, 45.0, 45.0, 25.0], unit = "celsius"}
 
@@ -108,7 +105,7 @@ temperatures = {value = [0.0, 800.0], unit = "celsius"}
 ####################################################################################################################################
 
 [traps.trap_1]
-density = {value = 3.80e24, unit = "1 / metre cube" } 
+density = {value = 1.0e25, unit = "1 / metre cube" } 
 initial_fill = {value = 0.0, unit = "" } 
 initial_holes = {value = 0.0, unit = "" } 
 ground_to_excited_state_energy =  {value = 1.45, unit = "ev", distribute = false, function = {kind="gaussian", sigma=0} }
@@ -123,7 +120,7 @@ s_ground_state_to_conduction_band_frequency = {value = 2.4e10, unit = "1 / secon
 s_excited_state_to_conduction_band_frequency = {value = 2.4e10, unit = "1 / second", distribute = false, function = {kind="gaussian", sigma=0} }
 
 [traps.trap_2]
-density = {value = 3.09e24, unit = "1 / metre cube" } 
+density = {value = 7.5e24, unit = "1 / metre cube" } 
 initial_fill = {value = 0.0, unit = "" } 
 initial_holes = {value = 0.0, unit = "" } 
 ground_to_excited_state_energy =  {value = 1.45, unit = "ev", distribute = false, function = {kind="exp", rate=1.0, min=1.4, max=1.5} }
@@ -138,32 +135,32 @@ s_ground_state_to_conduction_band_frequency= {value = 1.0e10, unit = "1 / second
 s_excited_state_to_conduction_band_frequency = {value = 1.0e10, unit = "1 / second", distribute = false, function = {kind="gaussian", sigma=0} }
 
 [traps.trap_3]
-density = {value = 1.41e24, unit = "1 / metre cube" } 
+density = {value = 7.25e24, unit = "1 / metre cube" } 
 initial_fill = {value = 0.0, unit = "" } 
 initial_holes = {value = 0.0, unit = "" } 
 ground_to_excited_state_energy =  {value = 1.49, unit = "ev", distribute = false, function = {kind="exp", rate=1.0, min=1.4, max=1.5} }
-ground_to_conduction_band_energy = {value = 2.0, unit = "ev", distribute = false, function = {kind="gaussian", sigma=0} }
-s_ground_to_excited_frequency = {value = 9.0e10, unit = "1 / second", distribute = false, function = {kind="gaussian", sigma=0} }
-s_excited_to_ground_frequency = {value = 9.0e10, unit = "1 / second", distribute = false, function = {kind="gaussian", sigma=0} }
-b_ground_state_to_hole_frequency = {value = 3e15, unit = "1 / second", distribute = false, function = {kind="gaussian", sigma=0} }
-b_excited_state_to_hole_frequency = {value = 3e15, unit = "1 / second", distribute = false, function = {kind="gaussian", sigma=0} }
-alpha_ground_state_barrier_constant = {value = 1.6e12, unit = "1 / metre", distribute = false, function = {kind="gaussian", sigma=0} } 
-alpha_excited_state_barrier_constant = {value = 1.9e9, unit = "1 / metre", distribute = false, function = {kind="gaussian", sigma=0} }
-s_ground_state_to_conduction_band_frequency= {value = 6.76e9, unit = "1 / second", distribute = false, function = {kind="gaussian", sigma=0} }
-s_excited_state_to_conduction_band_frequency = {value = 6.76e9, unit = "1 / second", distribute = false, function = {kind="gaussian", sigma=0} }
-
-[traps.trap_4]
-density = {value = 1.32e24, unit = "1 / metre cube" } 
-initial_fill = {value = 0.0, unit = "" } 
-initial_holes = {value = 0.0, unit = "" } 
-ground_to_excited_state_energy =  {value = 1.57, unit = "ev", distribute = false, function = {kind="exp", rate=1.0, min=1.4, max=1.5} }
-ground_to_conduction_band_energy = {value = 2.0, unit = "ev", distribute = false, function = {kind="gaussian", sigma=0} }
+ground_to_conduction_band_energy = {value = 2.04, unit = "ev", distribute = false, function = {kind="gaussian", sigma=0} }
 s_ground_to_excited_frequency = {value = 9.0e10, unit = "1 / second", distribute = false, function = {kind="gaussian", sigma=0} }
 s_excited_to_ground_frequency = {value = 9.0e10, unit = "1 / second", distribute = false, function = {kind="gaussian", sigma=0} }
 b_ground_state_to_hole_frequency = {value = 3e15, unit = "1 / second", distribute = false, function = {kind="gaussian", sigma=0} }
 b_excited_state_to_hole_frequency = {value = 3e15, unit = "1 / second", distribute = false, function = {kind="gaussian", sigma=0} }
 alpha_ground_state_barrier_constant = {value = 1.6e12, unit = "1 / metre", distribute = false, function = {kind="gaussian", sigma=0} } 
 alpha_excited_state_barrier_constant = {value = 1.6e9, unit = "1 / metre", distribute = false, function = {kind="gaussian", sigma=0} }
+s_ground_state_to_conduction_band_frequency= {value = 6.76e9, unit = "1 / second", distribute = false, function = {kind="gaussian", sigma=0} }
+s_excited_state_to_conduction_band_frequency = {value = 6.76e9, unit = "1 / second", distribute = false, function = {kind="gaussian", sigma=0} }
+
+[traps.trap_4]
+density = {value = 6.5e24, unit = "1 / metre cube" } 
+initial_fill = {value = 0.0, unit = "" } 
+initial_holes = {value = 0.0, unit = "" } 
+ground_to_excited_state_energy =  {value = 1.57, unit = "ev", distribute = false, function = {kind="exp", rate=1.0, min=1.4, max=1.5} }
+ground_to_conduction_band_energy = {value = 2.12, unit = "ev", distribute = false, function = {kind="gaussian", sigma=0} }
+s_ground_to_excited_frequency = {value = 9.0e10, unit = "1 / second", distribute = false, function = {kind="gaussian", sigma=0} }
+s_excited_to_ground_frequency = {value = 9.0e10, unit = "1 / second", distribute = false, function = {kind="gaussian", sigma=0} }
+b_ground_state_to_hole_frequency = {value = 3e15, unit = "1 / second", distribute = false, function = {kind="gaussian", sigma=0} }
+b_excited_state_to_hole_frequency = {value = 3e15, unit = "1 / second", distribute = false, function = {kind="gaussian", sigma=0} }
+alpha_ground_state_barrier_constant = {value = 1.2e12, unit = "1 / metre", distribute = false, function = {kind="gaussian", sigma=0} } 
+alpha_excited_state_barrier_constant = {value = 1.2e9, unit = "1 / metre", distribute = false, function = {kind="gaussian", sigma=0} }
 s_ground_state_to_conduction_band_frequency= {value = 5.62e9, unit = "1 / second", distribute = false, function = {kind="gaussian", sigma=0} }
 s_excited_state_to_conduction_band_frequency = {value = 5.62e9, unit = "1 / second", distribute = false, function = {kind="gaussian", sigma=0} }
 
@@ -186,20 +183,20 @@ s_excited_state_to_conduction_band_frequency = {value = 1.2e12, unit = "1 / seco
 ####                                                          Filling                                                            ###
 ####################################################################################################################################
 [filling.fill_1]
-d0 = {value = 1600.0, unit = "Gy" } 
-d_dot = {value = 4.0, unit = "Gy / ka" }
+d0 = {value = 620.0, unit = "Gy" } 
+d_dot = {value = 7.0, unit = "Gy / ka" }
 
 [filling.fill_2]
-d0 = {value = 1757.0, unit = "Gy" } 
-d_dot = {value = 4.0, unit = "Gy / ka" }
+d0 = {value = 681.0, unit = "Gy" } 
+d_dot = {value = 7.0, unit = "Gy / ka" }
 
 [filling.fill_3]
-d0 = {value = 1979, unit = "Gy" } 
-d_dot = {value = 4.0, unit = "Gy / ka" }
+d0 = {value = 767, unit = "Gy" } 
+d_dot = {value = 7.0, unit = "Gy / ka" }
 
 [filling.fill_4]
-d0 = {value = 1726, unit = "Gy" } 
-d_dot = {value = 4.0, unit = "Gy / ka" }
+d0 = {value = 669, unit = "Gy" } 
+d_dot = {value = 7.0, unit = "Gy / ka" }
 
 [filling.paper]
 d0 = {value = 400.0, unit = "Gy" } 

@@ -76,7 +76,7 @@ cargo run --release -p luminescence -- [Options]
 ```
 ### Options:
 | Short Flag | Long Flag | Input | Purpose | Default |
-| --- | --- | --- | --- | --- |
+| --- | ---- | --- | --- | --- |
 | -f | --folder |  NAME   | Experiment folder | automatic numbering |
 | -r | --repetitions | NUMBER  | Repetitions | 1000 |
 | -e | --experiments | NUMBER  | Experiments | 1 |
@@ -99,12 +99,13 @@ The output behaviour needs to be overhauled to produce better outputs files
 that can be easily used in other graphing software or for further result 
 interpretation. But the current behaviour is set as follows.
  
-The output layout is `run/<name>/`, containing the copied `input.toml`, the
-consolidated `average_fill.csv` and `average_event.csv`, six PNG plots, and a
-`tmp/` directory for the per-repetition Monte Carlo files. The plots include
+The output layout is `run/<name>/`, containing the copied input file, `input.toml`. The
+results are consolidated for each experiment in to a file consolidated `average_fill_{#num}.parquet` 
+and `average_event_{#num}.parquet`. Various SVG plots are created for each experiment by default. The plots include
 mean filling with standard-deviation limits, median filling with interquartile
-limits, temperature against time, and aggregate event frequencies. Automatic
-names use the first available `experiment_N`, starting with `experiment_1`.
+limits, temperature against time, and aggregate event frequencies. More control of result presentation will be available in later versions. 
+
+Automatic file naming use the first available `experiment_N`, starting with `experiment_1`.
 
 ## License
 

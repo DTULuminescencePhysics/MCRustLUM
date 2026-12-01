@@ -3,9 +3,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! Creation and per-iteration reset of Monte Carlo state.
-use std::path::Path;
 use common::constants::temperature::TemperatureUnit;
-use common::constants::time;
 use common::results::RecordedEvent;
 use rayon::prelude::*;
 // use std::sync::atomic::{AtomicUsize, Ordering};

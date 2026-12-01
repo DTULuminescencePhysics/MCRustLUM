@@ -12,7 +12,6 @@
 //! rebuilt whenever temperature changes by one kelvin or a control-point
 //! boundary is reached.
 use rand::{Rng, RngExt};
-use std::path::Path;
 use common::place_ids::{PlaceAvailability, PlaceId};
 use common::numeric::Float;
 use common::results::{
@@ -139,8 +138,8 @@ fn build_candidates(
                 let source_coord = &places.traps()[source.index()];
                 distance.extend(destination_coords
                                     .iter()
-                                        .map(|dcoord| 
-                                            cube.distance(source_coord, dcoord)),
+                                        .map(|d_coord| 
+                                            cube.distance(source_coord, d_coord)),
                                 );
                 let inputs = trap_parameters.get_localised_retrapping(
                                                                             &ground_weight, 
@@ -215,7 +214,7 @@ fn apply_event(
             }
         }
         Event::Delocalised { source, state } => {
-            let delocal_outcome = choose_delocalised_outcome(
+            let delocalised_outcome = choose_delocalised_outcome(
                 source,
                 places,
                 trap_places,
@@ -225,7 +224,7 @@ fn apply_event(
                 state,
                 rng
             )?;
-            return Ok(delocal_outcome);   
+            return Ok(delocalised_outcome);   
         }
 
         Event::FillingSelect { .. } => {
@@ -399,7 +398,7 @@ fn choose_delocalised_outcome(
                 return Ok( Event::DelocalisedRecombination { source, hole, state },);
             },
             _ => {
-                return Err(format!("A delocalsied transition destination has been asked for but delocalised transitions are not on. 
+                return Err(format!("A delocalised transition destination has been asked for but delocalised transitions are not on. 
                                     This should never happen!"))
             }
 

@@ -379,7 +379,7 @@ impl Plot {
 
         let x_axis = PlotAxis::new(x_axis, x_axis_label)?;
         let y_axis = PlotAxis::new(y_axis, y_axis_label)?;
-        Plot::check_axis_quantity_compatiblity(&x_axis, &y_axis, &lines, &bands)?;
+        Plot::check_axis_quantity_compatibility(&x_axis, &y_axis, &lines, &bands)?;
 
         let mut plot = Self{
             output: output,
@@ -400,7 +400,7 @@ impl Plot {
     }
 
     /// Validate every line and shaded boundary against the chosen axes.
-    fn check_axis_quantity_compatiblity(
+    fn check_axis_quantity_compatibility(
         x_axis: &PlotAxis, 
         y_axis: &PlotAxis, 
         lines: &[Line], 
@@ -666,24 +666,24 @@ impl RangeType {
 /// full repetition checkpoint and converted to the configured axis units.
 fn continuous_plot(
     filesystem_control: &FileSystemControl, 
-    xtype: PlotTypes,
-    ytype: PlotTypes,
-    bandtype: RangeType,
+    x_type: PlotTypes,
+    y_type: PlotTypes,
+    band_type: RangeType,
     inputs: &ResolvedExperiment, 
     exp_num: usize) -> Result<(), PlotError> {
 
         let (x, y) = read_fill_points(
             filesystem_control.get_average_fill_file(exp_num), 
-            xtype.get_str(), 
-            ytype.get_str(), 
+            x_type.get_str(), 
+            y_type.get_str(), 
             None,
         )?;
-        let band = match bandtype {
+        let band = match band_type {
             RangeType::None => None,
             RangeType::PopSD => {
                 let (x_sd, y_sd)  = read_fill_points(
                     filesystem_control.get_average_fill_file(exp_num), 
-                    xtype.get_str(), 
+                    x_type.get_str(), 
                     PlotTypes::PopSD.get_str(), 
                     None,
                 )?;
@@ -703,7 +703,7 @@ fn continuous_plot(
             RangeType::SampleSD => {
                 let (x_sd, y_sd)  = read_fill_points(
                     filesystem_control.get_average_fill_file(exp_num), 
-                    xtype.get_str(), 
+                    x_type.get_str(), 
                     PlotTypes::SampleSD.get_str(), 
                     None,
                 )?;
@@ -725,13 +725,13 @@ fn continuous_plot(
             RangeType::M80 => {
                 let (ux,uy) = read_fill_points(
                     filesystem_control.get_average_fill_file(exp_num), 
-                    xtype.get_str(), 
+                    x_type.get_str(), 
                     PlotTypes::Q090.get_str(), 
                     None,
                 )?;
                 let (lx,ly) = read_fill_points(
                     filesystem_control.get_average_fill_file(exp_num), 
-                    xtype.get_str(), 
+                    x_type.get_str(), 
                     PlotTypes::Q010.get_str(), 
                     None,
                 )?;
@@ -741,13 +741,13 @@ fn continuous_plot(
             RangeType::M50 => {
                 let (ux,uy) = read_fill_points(
                     filesystem_control.get_average_fill_file(exp_num), 
-                    xtype.get_str(), 
+                    x_type.get_str(), 
                     PlotTypes::Q075.get_str(), 
                     None,
                 )?;
                 let (lx,ly) = read_fill_points(
                     filesystem_control.get_average_fill_file(exp_num), 
-                    xtype.get_str(), 
+                    x_type.get_str(), 
                     PlotTypes::Q025.get_str(), 
                     None,
                 )?;
@@ -756,7 +756,7 @@ fn continuous_plot(
             }
         };
 
-        let x_axis = match xtype {
+        let x_axis = match x_type {
             PlotTypes::Time => &inputs.time_temperature.times, 
             PlotTypes::Temp => &inputs.time_temperature.temperatures,
             _ => {
@@ -766,14 +766,14 @@ fn continuous_plot(
             })}
         };
 
-        let line = Line::new(&x, &y, 1.0, Some(format!("{} n/N filling",ytype.get_str())))?; 
+        let line = Line::new(&x, &y, 1.0, Some(format!("{} n/N filling",y_type.get_str())))?; 
 
         let plot = Plot::new(
             filesystem_control.continuous_graph_file_name_builder(
                 exp_num, 
-                xtype.get_str(), 
-                ytype.get_str(), 
-                bandtype.get_file_name(), 
+                x_type.get_str(), 
+                y_type.get_str(), 
+                band_type.get_file_name(), 
                 None),
             2400, 
             1600, 
@@ -795,38 +795,46 @@ fn event_plot(
     filesystem_control: &FileSystemControl, 
     inputs: &ResolvedExperiment, 
     exp_num: usize) -> Result<(), PlotError> {
-
+        let mut maximum = f64::NEG_INFINITY;
         let filters = EventFilters { place_1: None, place_2: None, state: None };
         let(x_lum, lum) = read_event_series(
             filesystem_control.get_average_event_file(exp_num), 
             EventSelection::Recombination, 
             filters)?;
+        for val in &lum.value{
+            maximum = maximum.max(*val);
+        }
+
         let lumin = Line::new(&x_lum, &lum, 1.0, Some(format!("Luminescence")))?; 
 
-        let(x_re, retr) = read_event_series(
+        let(x_re, retrapping_q) = read_event_series(
             filesystem_control.get_average_event_file(exp_num), 
             EventSelection::Retrapping, 
             filters)?;
-        let retrap = Line::new(&x_re, &retr, 1.0, Some(format!("Retrapping")))?; 
+        for val in &retrapping_q.value{
+            maximum = maximum.max(*val);
+        }
+        let retrap = Line::new(&x_re, &retrapping_q, 1.0, Some(format!("Retrapping")))?; 
 
         let(x_fil, fill) = read_event_series(
             filesystem_control.get_average_event_file(exp_num), 
             EventSelection::Filling, 
             filters)?;
+          for val in &fill.value{
+            maximum = maximum.max(*val);
+        }
         let filling = Line::new(&x_fil, &fill, 1.0, Some(format!("filling")))?; 
         
         let lines = vec![lumin, retrap, filling];
         
-      
     
-
         let plot = Plot::new(
             filesystem_control.get_default_event_graph(exp_num),  
-            1200, 
-            800, 
+            2400, 
+            1600, 
             &inputs.time_temperature.times, 
             None, 
-            &lum, 
+            &Quantity{value: vec![0.0,maximum], unit: lum.unit.clone(), distribute:false, function: None}, 
             Some("Normalised Events".into()), 
             lines, 
             None,

@@ -46,3 +46,5 @@ pub mod parquet_write;
 
 /// Unit-aware readers for Parquet fill statistics and filtered event series.
 pub mod parquet_read;
+
+pub mod output_csv;

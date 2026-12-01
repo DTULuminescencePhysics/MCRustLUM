@@ -29,6 +29,7 @@ use crate::average::process_experiment_results;
 use io::filesystem::FileSystemControl;
 use io::inputs::{read_inputs, ResolvedExperiment};
 use io::plotting::build_default_plots;
+use io::output_csv::export_fill_csv;
 
 /// Main call function to run the required Monte Carlo experiments
 
@@ -84,6 +85,7 @@ fn monte_carlo_result(
         let start_time = *inputs[exp].time_temperature.times.value.first().expect("value is empty");
         let end_time = *inputs[exp].time_temperature.times.value.last().expect("value is empty");
         process_experiment_results(filesystem_control, start_time, end_time, repetitions, exp, rolling_divisor)?;
+        export_fill_csv(filesystem_control,exp)?;
     }
 
     eprintln!("Experiment results files produced:      {:?}", start.elapsed());

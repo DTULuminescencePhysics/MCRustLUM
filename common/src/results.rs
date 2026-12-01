@@ -426,6 +426,7 @@ pub fn record_event(counts: &mut EventCounts, run_id: u32, bin_width: TimeFloat,
             )
         },
         Event::DelocalisedRecombination { state, .. }=> {
+            
             (
                 state.return_integer(),
                 EventType::DelocalisedRecombination,

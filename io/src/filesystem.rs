@@ -489,6 +489,14 @@ impl FileSystemControl {
         ))
     }
 
+    /// Return the continuous data for an experiment in a csv
+    pub fn get_continuous_csv_file(&self, exp_num: usize,)-> PathBuf {
+         self.experiment_directory.join(
+            format!(
+                "average_fill_{exp_num}.csv"
+        ))
+    }
+
 
 
 

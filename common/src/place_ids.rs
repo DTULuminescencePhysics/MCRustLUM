@@ -223,7 +223,7 @@ impl PlaceAvailability {
     pub fn available_count(&self) -> usize {
         self.available_count
     }
-    /// Returns the unavailablity count
+    /// Returns the unavailability count
     pub fn unavailable_count(&self) -> usize {
         self.total()-self.available_count
     }

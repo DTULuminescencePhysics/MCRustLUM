@@ -8,7 +8,6 @@
 //! occupancy partitions, temperature-profile state, and random-number stream.
 //! Trap-family parameters may vary between experiment indices while remaining
 //! uniform across all traps within one current experiment.
-use std::path::Path;
 use rand::rngs::StdRng;
 
 use crate::calculate_times::{run_standard, run_final_ratio_only};

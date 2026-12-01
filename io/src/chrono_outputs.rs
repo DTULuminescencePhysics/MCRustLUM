@@ -9,9 +9,7 @@
 //! are handled by [`crate::temp_output_read_write`].
 
 use std::{fs::File,
-    io::{BufWriter, Write},
-    path::{PathBuf, Path}};
-
+    io::{BufWriter, Write}};
 use crate::errors::{CsvOutputError};
 use crate::filesystem::FileSystemControl;
 use common::constants::{temperature::TemperatureUnit, time::TimeUnit};
@@ -207,6 +205,7 @@ mod tests {
     use crate::temp_output_read_write::{MeasurementReader, MeasurementWriter};
     use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
+    use std::path::PathBuf;
 
     #[derive(Debug, PartialEq, Encode, Decode)]
     /// Minimal serializable profile payload used to verify chronology batch storage.

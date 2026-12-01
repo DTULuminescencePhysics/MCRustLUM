@@ -65,7 +65,7 @@ pub trait HalfOpenRandom: Sized{
     /// Creates the actual HalfOpenRandom Sample [a, b).
     fn sample_half_open(a: Self, b: Self, rng: &mut impl Rng,) -> Self;
 }
-/// Hald open on left side (a,b\]
+/// Half open on left side (a,b\]
 pub trait HalfClosedRandom: Sized{
     /// Creates the actual HalfClosedRandom Sample (a, b\].
     fn sample_half_closed(a: Self, b: Self, rng: &mut impl Rng,) -> Self;

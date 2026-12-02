@@ -18,20 +18,27 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     let total_start = Instant::now();
 
-    if arguments.mc{
-        let start = Instant::now();
-        mc::monte_carlo_run(
+   
+    let start = Instant::now();
+    mc::monte_carlo_run(
             &filesystem_control,
-            arguments.repetitions, arguments.experiments
+            arguments.mc,
+            arguments.repetitions.clone(), arguments.experiments.clone()
         )?;
-        eprintln!("Monte Carlo Complete:             {:?}", start.elapsed());
-    }
-    // if arguments.tc{
-    //     let start = Instant::now();
-    //     chronology::thermo_chronology_experiment(
-    //         arguments.repetitions, arguments.experiments, arguments.profiles,true)?;
-    //     eprintln!("Thermochronology Complete:             {:?}", start.elapsed());
-    // }
+    eprintln!("Monte Carlo Complete:             {:?}", start.elapsed());
+    
+    
+    let start = Instant::now();
+    chronology::thermo_chronology_run(
+        &filesystem_control,
+        arguments.tc,
+        arguments.repetitions, 
+        arguments.experiments, 
+        arguments.profiles,
+        true)?;
+    
+    eprintln!("Thermochronology Complete:             {:?}", start.elapsed());
+    
     
     eprintln!("total:             {:?}", total_start.elapsed());
 

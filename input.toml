@@ -7,7 +7,7 @@
 
 [shared_settings]
 experiment_list = ["experiment_1","experiment_2","experiment_3","experiment_4"]
-time_temperature = "iii"
+time_temperature = "iv"
 cube = "cube_1"
 transitions = "all"
 
@@ -15,25 +15,25 @@ transitions = "all"
 filling = "fill_1"
 band = "band_1"
 trap_types = ["trap_1"]
-total_traps = 500
+total_traps = 200
 
 [experiment_2]
 filling = "fill_2"
 band = "band_1"
 trap_types = ["trap_2"]
-total_traps = 500
+total_traps = 200
 
 [experiment_3]
 filling = "fill_3"
 band = "band_1"
 trap_types = ["trap_3"]
-total_traps = 500
+total_traps = 200
 
 [experiment_4]
 filling = "fill_4"
 band = "band_1"
 trap_types = ["trap_4"]
-total_traps = 500
+total_traps = 200
 
 [experiment_5]
 filling = "fill_1"

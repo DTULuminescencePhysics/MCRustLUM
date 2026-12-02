@@ -630,14 +630,14 @@ pub fn plot_profile_grid_heatmap(
                     .zip(profile.temps.iter().copied()),
                 12,
                 6,
-                BLUE.stroke_width(4),
+                BLACK.stroke_width(4),
             ))
             .map_err(|error| draw_error(&filesystem_control.get_profile_heatmap_file(), error))?
             .label("Known profile")
             .legend(|(x, y)| {
                 EmptyElement::at((x, y))
-                    + PathElement::new([(0, 0), (8, 0)], BLUE.stroke_width(4))
-                    + PathElement::new([(14, 0), (22, 0)], BLUE.stroke_width(4))
+                    + PathElement::new([(0, 0), (8, 0)], BLACK.stroke_width(4))
+                    + PathElement::new([(14, 0), (22, 0)], BLACK.stroke_width(4))
             });
     }
 
@@ -738,6 +738,7 @@ pub fn plot_accepted_profiles(
     let mut count = 0_u64;
 
     let mut lines: Vec<Line> = Vec::new();
+    let mut label = Some("Other accepted profiles".into());
     while let Some(accepted_profile) = reader.next_record()? {
         for time in &accepted_profile.profile.times {
                 time_min = time_min.min(*time);
@@ -750,7 +751,7 @@ pub fn plot_accepted_profiles(
         let x = Quantity{value: accepted_profile.profile.times.clone(), unit: Unit { metric: MetricAbbrev::STANDARD, dimension: Dimension::Time { kind: time_unit.clone() } }, distribute: false, function: None};
         let y = Quantity{value: accepted_profile.profile.temps.clone(), unit: Unit { metric: MetricAbbrev::STANDARD, dimension: Dimension::Temperature { kind: temp_unit.clone() } }, distribute: false, function: None};
 
-        let mut line = Line::new(&x, &y,1.0,Some("Other accepted profiles".into()))?;
+        let mut line = Line::new(&x, &y,1.0,label.clone())?;
         count += 1;
         if matches!(
             &accepted_profile.acceptance,
@@ -761,8 +762,9 @@ pub fn plot_accepted_profiles(
             line.update_label( "Frequentist p >= 0.5");
         }else{
             line.update_opacity(0.5);
+            label = None;
         }
-         lines.push(line);
+        lines.push(line);
     }
 
     if let Some(profile) = known_profile {
@@ -795,7 +797,7 @@ pub fn plot_accepted_profiles(
         Quantity{value: vec![time_min, time_max], unit: Unit { metric: MetricAbbrev::STANDARD, dimension: Dimension::Time { kind: time_unit.clone() } }, distribute: false, function: None}
     };
 
-    let plot = Plot::new(filesystem_control.get_accepted_profile_file(), 1200, 800, &time, None, &temp, None, lines, None, true)?;
+    let plot = Plot::new(filesystem_control.get_accepted_profile_file(), 1200, 800, &time, None, &temp, None,true, true, lines, None, true)?;
 
     plot.generate_plot()?;
    

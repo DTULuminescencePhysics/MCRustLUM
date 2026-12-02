@@ -4,6 +4,8 @@
 
 //! Creation of the directory layout used by a simulation run.
 
+use parquet::file;
+
 use crate::errors::FilesystemError;
 use std::{ffi::{OsStr, OsString}, fs, path::{Component, Path, PathBuf}};
 
@@ -16,14 +18,49 @@ Options:
   -r,  --repetitions NUMBER  Repetitions (default: 1000)
   -e,  --experiments NUMBER  Experiments (default: 1)
   -s,  --seed        NUMBER  Random seed (default: 0)
-  -m,  --monte       BOOLEAN Run a Monte Carlo Simulation (default: true)
+  -m,  --monte       TYPE    Run/ Process/ Plot/ None a Monte Carlo Simulation,
+                             Process and Plot require a folder 
+                             to be specified (default: Run)
   -i,  --input       NAME    Input toml file (default: input.toml)
-  -c,  --chron       BOOLEAN Run a Thermochronology experiment
+  -c,  --chron       TYPE    Run/ Process/ Plot/ None a Thermochronology experiment, 
+                             Process and Plot require a folder 
+                             to be specified (default: None)
   -p,  --profiles    NUMBER  Number of profiles to test during a thermochronology experiment (default: 10000)
   -t,  --time        NAME    Thermochronology input toml file (default: chron_input.toml)
   -h,  --help                Show this help 
 
 The original single positional experiment-folder name is also supported.";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Holds the decision on what type of monte carlo 
+/// or chronology run is to be completed
+pub enum RunType {
+    /// Runs the experiment type
+    Run,
+    /// Process results and plots graphs
+    Process, 
+    /// Just plots graphs
+    Plot,
+    /// Does not run 
+    None,
+
+} 
+impl std::str::FromStr for RunType {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value.to_lowercase().as_str() {
+            "run" => Ok(Self::Run),
+            "process" => Ok(Self::Process),
+            "plot" => Ok(Self::Plot),
+            "none" => Ok(Self::None),
+            _ => Err(format!(
+                "invalid chronology stage {value:?}; expected run, process, or plot"
+            )),
+        }
+    }
+}
+
 
 #[derive(Debug)]
 /// Parsed run-directory, simulation-count, seed, and workflow command-line settings.
@@ -37,9 +74,9 @@ pub struct RunArguments {
     /// Base seed for reproducible simulation random streams; defaults to zero.
     pub seed: u64,
     /// Whether to run the Monte Carlo workflow; enabled by default.
-    pub mc: bool,
+    pub mc: RunType,
     /// Whether to run chronology inference; disabled by default.
-    pub tc: bool,
+    pub tc: RunType,
     /// Number of chronology profile trials; defaults to 10,000.
     pub profiles:usize,
     /// Optional simulation input filename; none uses `input.toml`.
@@ -56,8 +93,8 @@ fn parse_arguments(arguments: impl IntoIterator<Item = OsString>) -> Result<RunA
         repetitions: 1000,
         experiments: 1,
         seed: 0,
-        mc: true,
-        tc: false,
+        mc: RunType::Run,
+        tc: RunType::None,
         profiles:10000,
         input_file: None,
         chrono_input_file: None,
@@ -90,8 +127,25 @@ fn parse_arguments(arguments: impl IntoIterator<Item = OsString>) -> Result<RunA
                     "-e" | "--experiments" => parsed.experiments = parse_number(flag, value).map_err(|source| FilesystemError::ArgumentsIn { source: source})?,
                     "-s" | "--seed" => parsed.seed = parse_number(flag, value).map_err(|source| FilesystemError::ArgumentsIn { source: source})?,
                     "-p" | "--profiles" => parsed.profiles = parse_number(flag, value).map_err(|source| FilesystemError::ArgumentsIn { source: source})?,
-                    "-m" | "--monte" => parsed.mc = parse_number(flag, value).map_err(|source| FilesystemError::ArgumentsIn { source: source})?,
-                    "-c" | "--chron" => parsed.tc = parse_number(flag, value).map_err(|source| FilesystemError::ArgumentsIn { source: source})?,
+                    "-m" | "--monte" => {
+                        parsed.mc = value
+                            .to_str()
+                            .ok_or_else(|| FilesystemError::ArgumentsIn {
+                                source: format!("invalid text for {flag}: {value:?}"),
+                            })?
+                            .parse::<RunType>()
+                            .map_err(|source| FilesystemError::ArgumentsIn { source })?
+                    
+                    },
+                    "-c" | "--chron" => {
+                        parsed.tc = value
+                            .to_str()
+                            .ok_or_else(|| FilesystemError::ArgumentsIn {
+                                source: format!("invalid text for {flag}: {value:?}"),
+                            })?
+                            .parse::<RunType>()
+                            .map_err(|source| FilesystemError::ArgumentsIn { source })?
+                    },
                     "-i" | "--input" => { 
                         if parsed.input_file.is_some() {
                             return Err(FilesystemError::ArgumentsIn { source: format!("experiment input file was specified more than once")});
@@ -119,6 +173,15 @@ fn parse_arguments(arguments: impl IntoIterator<Item = OsString>) -> Result<RunA
     if parsed.repetitions == 0 || parsed.experiments == 0 {
         return Err(FilesystemError::ArgumentsIn { source: format!("repetitions, experiments, and traps must be positive")});
     }
+    if matches!(parsed.folder, None) && ( 
+        matches!(parsed.mc, RunType::Process) 
+        || matches!(parsed.mc, RunType::Plot)
+        || matches!(parsed.tc, RunType::Process) 
+        || matches!(parsed.tc, RunType::Plot))
+    {
+        return Err(FilesystemError::ArgumentsIn { source: format!("If wanting to restart a run a folder must be specified")})
+    }
+
     Ok(parsed)
 }
 
@@ -152,50 +215,148 @@ fn validate_folder_name(name: &OsStr) -> bool {
         && components.next().is_none()
 
 }
+fn validate_given_name(run_directory: &Path, folder_name: Option<OsString>,) -> Result< Option<PathBuf>, FilesystemError>{
+    
+    match folder_name {
+        Some(name) => { 
+            if validate_folder_name(&name) {
+                let experiment_directory = run_directory.join(name);
+                match fs::create_dir_all(&experiment_directory) {
+                    Result::Ok(()) => return Ok(Some(experiment_directory)),
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(None),
+                    Err(source) => {
+                        return Err(FilesystemError::Operation {
+                            action: "create experiment directory",
+                            path: experiment_directory,
+                            source,
+                        })
+                    }
+                }
+            } else { 
+                Ok(None)
+            }
+        },      
+        None => Ok(None),
+    }
+}
 
 /// Create the run folder if needed and reserve an experiment folder within it.
 ///
 /// A supplied name creates `run/<name>`. With no name or folder already exists,
 ///  the first available `run/experiment_N` directory is selected, starting at one. 
-fn create_directory(run_directory: &Path, folder_name: Option<OsString>,) -> Result<PathBuf, FilesystemError> {
-    fs::create_dir_all(run_directory)
-        .map_err(operation_error("create run directory", run_directory))?;
-    
-    match folder_name {
-        Some(name) => { 
-                if validate_folder_name(&name) {
-                    let experiment_directory = run_directory.join(name);
-                    match fs::create_dir(&experiment_directory) {
-                        Result::Ok(()) => return Ok(experiment_directory),
-                        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {},
-                        Err(source) => {
-                            return Err(FilesystemError::Operation {
-                                action: "create experiment directory",
-                                path: experiment_directory,
-                                source,
-                            })
+fn create_directory(starting_directory: &PathBuf, run_directory: &PathBuf, folder_name: Option<OsString>, input_file: &Option<OsString>) -> Result<(PathBuf, PathBuf, PathBuf), FilesystemError> {
+   
+    let exp_dir = validate_given_name(run_directory, folder_name)?;
+    let experiment_directory = match exp_dir {
+        None => {
+            let mut exp_dir = None;
+            for number in 1..=usize::MAX {
+                exp_dir = Some(run_directory.join(format!("experiment_{number}")));
+                match exp_dir {
+                    None => continue, 
+                    Some(dir) => {
+                        match fs::create_dir_all(&dir) {
+                            Result::Ok(()) => {
+                                exp_dir = Some(dir.clone()); 
+                                break
+                            },
+                            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                                exp_dir = None; 
+                                continue
+                            },
+                            Err(source) => {
+                                return Err(FilesystemError::Operation {
+                                    action: "create experiment directory",
+                                    path: dir.clone(),
+                                    source,
+                                });
+                            }
                         }
                     }
                 }
-            },      
-        None => {},
-    }
-    for number in 1..=usize::MAX {
-        let experiment_directory = run_directory.join(format!("experiment_{number}"));
-        match fs::create_dir(&experiment_directory) {
-            Result::Ok(()) => return Ok(experiment_directory),
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(source) => {
-                return Err(FilesystemError::Operation {
-                    action: "create experiment directory",
-                    path: experiment_directory,
-                    source,
-                });
             }
+            match exp_dir {
+                None => return  Err(FilesystemError::ExperimentNumberExhausted),
+                Some(dir) => dir.clone(),
+            } 
         }
-    }
-    Err(FilesystemError::ExperimentNumberExhausted)
+        Some(dir) => dir
+    };
+
+    let temporary_directory = experiment_directory.join("tmp");
+    fs::create_dir_all(&temporary_directory)
+        .map_err(operation_error("create temporary directory", &temporary_directory))?;
+
+    let input_file = match input_file {
+        Some(filename) => {
+            let name = filename.clone().into_string()
+                .map_err(|_| 
+                    FilesystemError::Operation {
+                        action: "Could not convert filename to string", 
+                        path: PathBuf::from("."), 
+                        source: std::io::Error::new(
+                            std::io::ErrorKind::InvalidInput,
+                            "Not able to convert OSstring to string",)
+                                })?;
+                move_input_file(
+                    &name, 
+                    starting_directory, 
+                    &experiment_directory, 
+                    &temporary_directory)?
+                }, 
+            None => {
+                move_input_file(
+                    "input.toml", 
+                    starting_directory, 
+                    &experiment_directory, 
+                    &temporary_directory)?
+            }
+    };
+
+    return Ok((experiment_directory, temporary_directory, input_file))
+
 }
+
+fn verify_directory(run_directory: &Path, folder_name: Option<OsString>, input_file: &Option<OsString>) -> Result<(PathBuf, PathBuf, PathBuf), FilesystemError> {
+
+    let exp_dir = validate_given_name(run_directory, folder_name)?;
+    let experiment_directory =  match exp_dir {
+            None =>  return Err(FilesystemError::ArgumentsIn { source: "Could not verify the given folder name".into() } ),
+            Some( dir) => dir
+    };
+
+    let temporary_directory = experiment_directory.join("tmp");
+    fs::create_dir_all(&temporary_directory)
+        .map_err(operation_error("create temporary directory", &temporary_directory))?;
+
+    let input_file = match input_file {
+        Some(filename) => {
+            let name = filename.clone().into_string()
+                .map_err(|_| 
+                    FilesystemError::Operation {
+                        action: "Could not convert filename to string", 
+                        path: PathBuf::from("."), 
+                        source: std::io::Error::new(
+                            std::io::ErrorKind::InvalidInput,
+                            "Not able to convert OSstring to string",)
+                                })?;
+                experiment_directory.join(name)
+        }
+        None => { experiment_directory.join("input.toml")}
+    };
+    if !input_file.is_file() {
+        return Err(FilesystemError::Operation { action: "Check if input file exists".into(), 
+                                                path: input_file, source: std::io::Error::new(
+                                                    std::io::ErrorKind::AddrNotAvailable,
+                                                    "Not able to find input file",)
+                                                        }) 
+    }
+    return Ok((experiment_directory, temporary_directory, input_file))
+
+}
+
+
+
 /// Moves an input file into the experiment folder
 pub fn move_input_file(
     name: &str, 
@@ -264,50 +425,74 @@ impl FileSystemControl {
                 source,
         })?;
         let run_directory = starting_directory.join("run"); 
+        fs::create_dir_all(run_directory.clone())
+            .map_err(operation_error("create run directory", &run_directory.clone()))?;
+        
         let folder = arguments.folder.clone();
-        let experiment_directory = create_directory(&run_directory, folder)?;
-        let temporary_directory = experiment_directory.join("tmp");
-        fs::create_dir_all(&temporary_directory)
-            .map_err(operation_error("create temporary directory", &temporary_directory))?;
-        let input_file = match &arguments.input_file {
-            Some(filename) => {
-                let name = filename.clone().into_string()
-                    .map_err(|_| 
-                        FilesystemError::Operation {
-                            action: "Could not convert filename to string", 
-                            path: PathBuf::from("."), 
-                            source: std::io::Error::new(
-                                std::io::ErrorKind::InvalidInput,
-                                "Not able to convert OSstring to string",)
-                                 })?;
-                move_input_file(
-                    &name, 
-                    &starting_directory, 
-                    &experiment_directory, 
-                    &temporary_directory)?
-                }, 
-            None => {
-                move_input_file(
-                    "input.toml", 
-                    &starting_directory, 
-                    &experiment_directory, 
-                    &temporary_directory)?
-            }
-        };
-        let chron_input_file = if arguments.tc {
-            match &arguments.chrono_input_file {
-                Some(filename) => {
-                    let name = filename.clone().into_string()
-                        .map_err(|_| 
-                            FilesystemError::Operation {
-                                action: "Could not convert filename to string", 
-                                path: PathBuf::from("."), 
-                                source: std::io::Error::new(
-                                    std::io::ErrorKind::InvalidInput,
-                                    "Not able to convert OSstring to string",)
-                    })?;
+        
+        let (experiment_directory,temporary_directory,input_file) =  if matches!(arguments.mc, RunType::Process) 
+            || matches!(arguments.mc, RunType::Plot)
+            || matches!(arguments.tc, RunType::Process) 
+            || matches!(arguments.tc, RunType::Plot) 
+        {
+            verify_directory(&run_directory, folder, &arguments.input_file)
+        } else {
+            create_directory(&starting_directory, &run_directory, folder, &arguments.input_file)
+        }?;
+        
+        let chron_input_file = match arguments.tc {
+            RunType::Process | RunType::Plot => {
+                match &arguments.chrono_input_file {
+                    Some(filename) => {
+                        let name = filename.clone().into_string()
+                            .map_err(|_| 
+                                FilesystemError::Operation {
+                                    action: "Could not convert filename to string", 
+                                    path: PathBuf::from("."), 
+                                    source: std::io::Error::new(
+                                        std::io::ErrorKind::InvalidInput,
+                                        "Not able to convert OSstring to string",)
+                        })?;
+                        let filename = experiment_directory.join(name);
+                    
+                        if !filename.is_file() {
+                            return Err(FilesystemError::Operation { action: "Check if input file exists".into(), 
+                                path: input_file, source: std::io::Error::new(
+                                    std::io::ErrorKind::AddrNotAvailable,
+                                    "Not able to find input file",)
+                                        })
+                        } else {
+                            Some(filename)
+                        } 
+                        }
+                    None => {
+                        let filename = experiment_directory.join("chron_input.toml");
+                
+                        if !filename.is_file() {
+                            return Err(FilesystemError::Operation { action: "Check if input file exists".into(), 
+                                path: input_file, source: std::io::Error::new(
+                                    std::io::ErrorKind::AddrNotAvailable,
+                                    "Not able to find input file",)
+                                        })
+                        } else {
+                            Some(filename)
+                        } 
+                    }
+                }
+            },
+            RunType::Run => { 
+                match &arguments.chrono_input_file {
+                    Some(filename) => {
+                        let name = filename.clone().into_string()
+                            .map_err(|_| 
+                                FilesystemError::Operation {
+                                    action: "Could not convert filename to string", 
+                                    path: PathBuf::from("."), 
+                                    source: std::io::Error::new(
+                                        std::io::ErrorKind::InvalidInput,
+                                        "Not able to convert OSstring to string",)
+                        })?;
                     Some(
-                        
                         move_input_file(
                             &name, 
                             &starting_directory, 
@@ -324,10 +509,10 @@ impl FileSystemControl {
                             &temporary_directory)?
                     )
                 }
-            }
-        } else {
-            None
+            }},
+            RunType::None => None
         };
+        
         let filesystem = Self {
             experiment_directory,
             temporary_directory, 

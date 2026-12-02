@@ -191,7 +191,7 @@ pub fn generate_profile(
     profile: &TimeTempProfile,
     time_unit: TimeUnit,
 ) -> Result<TimeTemperature, String> 
-{
+{   
     TimeTemperature::new(profile.times.clone(), profile.temps.clone(), time_unit)
 }
     
@@ -259,25 +259,25 @@ impl RandomProfileConstructor{
                                             .collect();
 
         let fixed_point: ((TimeFloat,TimeFloat), (Float,Float)) = ((0.0,0.0), 
-                                                                    ordered_pair(inputs.constraints.fixed_temp_point_range.0, 
-                                                                                inputs.constraints.fixed_temp_point_range.1) 
+                                                                    ordered_pair(inputs.constraints.fixed_temp_point_range.0+273.15, 
+                                                                                inputs.constraints.fixed_temp_point_range.1+273.15) 
                                                                   );
         let mut constraint_boxes: Vec<((TimeFloat,TimeFloat), (Float,Float))> = Vec::with_capacity(profile_length);
         
         if inputs.setup.time_unit.is_ka_or_ma() {
             for ((t_1,t_2),(temp_1, temp_2)) in inputs.random_profiles.constraint_boxes.iter().copied(){
-                constraint_boxes.push((ordered_pair(t_1, t_2), (ordered_pair(temp_1, temp_2)))); 
+                constraint_boxes.push((ordered_pair(t_1, t_2), (ordered_pair(temp_1+273.15, temp_2+273.15)))); 
             }
             constraint_boxes.push(fixed_point);
         } else {
             constraint_boxes.push(fixed_point);
             for ((t_1,t_2),(temp_1, temp_2)) in inputs.random_profiles.constraint_boxes.iter().copied(){
-                constraint_boxes.push((ordered_pair(t_1, t_2), (ordered_pair(temp_1, temp_2)))); 
+                constraint_boxes.push((ordered_pair(t_1, t_2), (ordered_pair(temp_1+273.15, temp_2+273.15)))); 
             }
         };
        
         Ok( Self{
-            temp_range: ordered_pair(inputs.constraints.temp_range.0,inputs.constraints.temp_range.1),
+            temp_range: ordered_pair(inputs.constraints.temp_range.0+273.15,inputs.constraints.temp_range.1+273.15),
             age_range: ordered_pair(inputs.constraints.age_range.0, inputs.constraints.age_range.1),
             step_max: inputs.constraints.step_max,
             min_time: inputs.constraints.min_time,
@@ -310,7 +310,7 @@ impl RandomProfileConstructor{
             temps[index] = sample_inclusive(temp, rng);
 
         }
-
+       
         for (indices, monotonic ) in self.constraint_indices
                                             .windows(2)
                                             .zip(self.monotonicity.iter()) 
@@ -320,7 +320,6 @@ impl RandomProfileConstructor{
                                     self.random_rep_number, monotonic, &self.temp_range, rng);                            
 
         }
-
         Ok(TimeTempProfile { times, temps })
 
     }
@@ -395,8 +394,11 @@ impl RandomProfileConstructor{
 
             let directed_dt = if reverse_time { -dt } else { dt };
             if !directed_dt.is_finite() 
-            || directed_dt <= self.min_time 
-            ||!dtemp.is_finite() 
+            || directed_dt <= self.min_time {
+                 return false;
+            }
+
+            if !dtemp.is_finite() 
             || dtemp <= self.min_temp {
                 return false;
             }
@@ -902,7 +904,11 @@ impl ProfileType {
                         }
                     },
                     None => {
-                        let profile = constructor.construct_new_profile(rng)?;
+                        let mut profile = constructor.construct_new_profile(rng)?;
+                        while !constructor.check_profile(&profile, true, None) {
+                            profile = constructor.construct_new_profile(rng)?;
+                        }
+
                         if constructor.check_profile(&profile, true, None){
                             Ok((Some(profile),None,0))
                         }else{

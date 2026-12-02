@@ -10,6 +10,7 @@
 //! line series, and uncertainty bands.
 
 use plotters::prelude::*;
+use plotters::coord::CoordTranslate;
 use std::{ ops::Range, path::PathBuf};
 
 use crate::errors::PlotError;
@@ -57,7 +58,7 @@ impl PlotAxis {
     ///
     /// Time and temperature receive default labels; other dimensions require one.
     /// Panics if the quantity has no values.
-    fn new(quantity: &Quantity<Vec<Float>>, label: Option<String>) -> Result<Self, PlotError>{
+    fn new(quantity: &Quantity<Vec<Float>>, label: Option<String>, norm_ordering: bool) -> Result<Self, PlotError>{
         
         let (label, default_label) = match label{
             Some(label) => (label, false),
@@ -79,7 +80,11 @@ impl PlotAxis {
             *quantity.value.first().expect("value is empty"),
             *quantity.value.last().expect("value is empty")
         )?;
-        
+        let padded_range = if norm_ordering{
+            padded_range
+        } else{
+            vec![padded_range[1],padded_range[0]]
+        };
         let quantity = Quantity { value: padded_range, unit: quantity.unit.clone(), distribute: false, function: None };
         let range = quantity.value[0]..quantity.value[1];
         return Ok( Self { label, default_label, quantity, range })
@@ -354,6 +359,7 @@ pub struct Plot {
     pub bands: Option<Vec<ShadedBand>>,
     /// Whether to draw the configured series legend.
     pub key: bool
+
 }
 
 impl Plot {
@@ -371,14 +377,16 @@ impl Plot {
         x_axis_label: Option<String>,
         y_axis: &Quantity<Vec<Float>>, 
         y_axis_label: Option<String>,
+        x_order: bool,
+        y_order: bool,
         lines: Vec<Line>,
         bands: Option<Vec<ShadedBand>>,
         key: bool,
     
     ) -> Result<Self, PlotError> {
 
-        let x_axis = PlotAxis::new(x_axis, x_axis_label)?;
-        let y_axis = PlotAxis::new(y_axis, y_axis_label)?;
+        let x_axis = PlotAxis::new(x_axis, x_axis_label, x_order)?;
+        let y_axis = PlotAxis::new(y_axis, y_axis_label, y_order)?;
         Plot::check_axis_quantity_compatibility(&x_axis, &y_axis, &lines, &bands)?;
 
         let mut plot = Self{
@@ -500,10 +508,16 @@ impl Plot {
         })?;
 
         for line in &self.lines {
+            let mut points: Vec<_> = line.x.value.iter()
+                .zip(&line.y.value)
+                .map(|(&x, &y)| (x, y))
+                .collect();
+
+            // Remove consecutive points drawn at the same position.
+            points.dedup_by_key(|point| chart.as_coord_spec().translate(point));
+
             let drawn = chart.draw_series(LineSeries::new(
-                line.x.value.iter()
-                      .zip(&line.y.value)
-                      .map(|(&x, &y)| (x, y)),
+                points,
                 line.colour.mix(line.opacity).stroke_width(4),
             ))
             .map_err(|error| PlotError::Draw {
@@ -531,14 +545,14 @@ impl Plot {
                         .zip(&band.lower.y.value)
                         .map(|(&x, &y)| (x, y)),
                 );
-
+                points.dedup_by_key(|point| chart.as_coord_spec().translate(point));
                 points.extend(
                     band.upper.x.value.iter()
                         .zip(&band.upper.y.value)
                         .rev()
                         .map(|(&x, &y)| (x, y)),
                 );
-
+                points.dedup_by_key(|point| chart.as_coord_spec().translate(point));
                 let drawn = chart.draw_series(std::iter::once(Polygon::new(
                     points,
                     band.colour.mix(band.opacity).filled(),
@@ -756,9 +770,9 @@ fn continuous_plot(
             }
         };
 
-        let x_axis = match x_type {
-            PlotTypes::Time => &inputs.time_temperature.times, 
-            PlotTypes::Temp => &inputs.time_temperature.temperatures,
+        let (x_axis, x_order) = match x_type {
+            PlotTypes::Time => (&inputs.time_temperature.times, true), 
+            PlotTypes::Temp => (&inputs.time_temperature.temperatures, false),
             _ => {
                 return Err(PlotError::Setup {
                 source: "Wrong kind of x axis specified".into(),
@@ -781,6 +795,8 @@ fn continuous_plot(
             None, 
             &Quantity { value: vec![0.0,1.1], unit: y.unit.clone(), distribute: false, function: None }, 
             Some("n/N filling".into()), 
+            x_order,
+            true,
             vec![line], 
             band,
             true
@@ -835,7 +851,9 @@ fn event_plot(
             &inputs.time_temperature.times, 
             None, 
             &Quantity{value: vec![0.0,maximum], unit: lum.unit.clone(), distribute:false, function: None}, 
-            Some("Normalised Events".into()), 
+            Some("Normalised Events".into()),
+            true,
+            true,
             lines, 
             None,
             true,
@@ -852,12 +870,14 @@ pub fn plot_time_temperature(filesystem_control: &FileSystemControl, inputs: &Re
 
     let plot = Plot::new(
             filesystem_control.get_time_temperature_graph(exp_num),  
-            1200, 
-            800, 
+            2400, 
+            1600, 
             &inputs.time_temperature.times, 
             None, 
             &inputs.time_temperature.temperatures, 
-            None, 
+            None,
+            true,
+            false, 
             line, 
             None,
             false,

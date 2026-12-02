@@ -271,13 +271,18 @@ impl AcceptorType{
     ) -> Result<Float, String> 
     {
         if degrees_of_freedom == 0 {
-            return Err("Degrees of freedom must be positive".into());
+            return Ok(0.0);
+            // return Err("Degrees of freedom must be positive".into());
         }
          if !squared_residual.is_finite()  {
-            return Err(format!("Squared residuals must be finite, but had value {squared_residual}"));
+            return Ok(0.0);
+
+            // return Err(format!("Squared residuals must be finite, but had value {squared_residual}"));
         }
         if *squared_residual < 0.0 {
-            return Err(format!("Squared residuals must be nonnegative, but had value {squared_residual}"))
+            return Ok(0.0);
+
+            // return Err(format!("Squared residuals must be nonnegative, but had value {squared_residual}"))
         }
 
         let distribution = ChiSquared::new(degrees_of_freedom as f64)
@@ -301,6 +306,8 @@ impl AcceptorType{
     {
         let n = ratio_likelihood.len()+1;
         let mut p_values: Vec<Float> = Vec::with_capacity(n);
+    
+
         for ll in ratio_likelihood.iter(){
             p_values.push(self.chi_squared_test(ll,1)?);
         }
@@ -354,7 +361,7 @@ impl AcceptorType{
             },
             AcceptorType::FrequentistRandom => {
                 let full_p = self.frequentist_testing(ratio_likelihood,age_likelihood)?;
-               
+                
                 if full_p < 0.05 {
                     return Ok((false, AcceptanceInfo::Frequentist { p_test: full_p })); 
                 }else {
@@ -427,8 +434,9 @@ impl AcceptanceConstructor{
               .zip(&self.fill_ratio)
               .zip(&self.fill_ratio_error)
               .map(|((res, target), error)|{
-                   let diff: Float = (((res.iter().sum::<Float>())/reps as Float)-target)/error;
-                   diff.powi(2)}
+                    let total = res.iter().sum::<Float>() /reps as Float;
+                    let diff: Float = (total-target)/error;
+                    diff.powi(2)}
               )
               .collect() 
     }
@@ -459,7 +467,7 @@ impl AcceptanceConstructor{
 
         let ratio_likelihood = self.ratio_likelihood(result, reps);
         let age_likelihood = self.age_likelihood(trial_profile.age());
-        let (add_prof, data) =self.acceptor.make_decision(
+        let (add_prof, data) = self.acceptor.make_decision(
             ratio_likelihood, 
             age_likelihood, 
             &trial_profile, 

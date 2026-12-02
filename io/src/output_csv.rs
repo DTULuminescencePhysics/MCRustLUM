@@ -8,7 +8,8 @@ use crate::filesystem::FileSystemControl;
 
 use crate::parquet_read::read_fill_points;
 
-
+/// Function that exports the Time, Mean fill, sample and population standard deviation
+/// to a human readable csv file 
 pub fn export_fill_csv(
     filesystem_control: &FileSystemControl,
     exp_num: usize,

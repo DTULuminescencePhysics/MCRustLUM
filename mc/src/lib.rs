@@ -26,7 +26,8 @@ use std::error::Error;
 
 use crate::system_setup::MonteCarloSimulation;
 use crate::average::process_experiment_results;
-use io::filesystem::FileSystemControl;
+use common::numeric::Float;
+use io::filesystem::{FileSystemControl, RunType};
 use io::inputs::{read_inputs, ResolvedExperiment};
 use io::plotting::build_default_plots;
 use io::output_csv::export_fill_csv;
@@ -35,18 +36,27 @@ use io::output_csv::export_fill_csv;
 
 pub fn monte_carlo_run(
     filesystem_control: &FileSystemControl,
+    run_type: RunType,
     repetitions: usize, 
     experiments: usize 
 ) -> Result<(), Box<dyn Error>> {
     
+    if matches!(run_type, RunType::None){
+        return Ok(())
+    }
     let start = Instant::now();
 
     let inputs = read_inputs(filesystem_control.get_input(), experiments)?;
     eprintln!("read inputs:       {:?}", start.elapsed());
+    if matches!(run_type, RunType::Run){
+        monte_carlo_experiment(filesystem_control, &inputs, repetitions, experiments)?;
+    }
+    if matches!(run_type, RunType::Process) || matches!(run_type, RunType::Run){
+        monte_carlo_process(filesystem_control, &inputs, experiments, repetitions)?;
+    }
 
-    monte_carlo_experiment(filesystem_control, &inputs, repetitions, experiments)?;
+    monte_carlo_plot(filesystem_control, &inputs, experiments)?;
 
-    monte_carlo_result(filesystem_control, &inputs, experiments, repetitions)?;
     Ok(())
 
 }
@@ -69,9 +79,8 @@ fn monte_carlo_experiment(
 
     Ok(())
 }
-
-/// Function that creates the default set of results for the Monte Carlo experiments
-fn monte_carlo_result(
+/// Function that creates the results files for the Monte Carlo experiments
+fn monte_carlo_process(
     filesystem_control: &FileSystemControl, 
     inputs: &Vec<ResolvedExperiment>, 
     experiments: usize, 
@@ -79,8 +88,8 @@ fn monte_carlo_result(
 ) -> Result<(), Box<dyn Error>>{
     
     let start = Instant::now();
-    let rolling_divisor = 10;
-
+    let rolling_divisor = (repetitions as Float * 0.1).floor() as usize;
+    eprintln!("Starting experiment file production");
     for exp in 0..experiments{
         let start_time = *inputs[exp].time_temperature.times.value.first().expect("value is empty");
         let end_time = *inputs[exp].time_temperature.times.value.last().expect("value is empty");
@@ -90,7 +99,19 @@ fn monte_carlo_result(
 
     eprintln!("Experiment results files produced:      {:?}", start.elapsed());
     
+    Ok(())
+}
+
+/// Function that creates the default set of results for the Monte Carlo experiments
+fn monte_carlo_plot(
+    filesystem_control: &FileSystemControl, 
+    inputs: &Vec<ResolvedExperiment>, 
+    experiments: usize, 
+) -> Result<(), Box<dyn Error>>{
+    
+    
     let start = Instant::now();
+    eprintln!("Starting experiment graph");
 
     for exp in 0..experiments{
         build_default_plots(filesystem_control, &inputs[exp], exp)?;

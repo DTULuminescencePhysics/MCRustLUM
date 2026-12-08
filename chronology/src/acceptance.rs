@@ -21,9 +21,10 @@ use io::chrono_inputs::ChronologyInputs;
 
 /// Acceptance state for the reversible-jump Bayesian time-temperature walk.
 ///
-/// [`RandomWalkConstructor`] proposes changes; this struct scores an already
-/// simulated trial against the current accepted profile. Calculations use natural
-/// logarithms. Despite their names, `birth_prior_ratio` and `death_prior_ratio`
+/// [`RandomWalkConstructor`] proposes changes; this struct caches the prior
+/// correction before simulation and then scores the simulated trial against the
+/// current accepted profile. Calculations use natural logarithms. Despite their
+/// names, `birth_prior_ratio` and `death_prior_ratio`
 /// return a **prior times reverse/forward proposal correction**, not just a prior
 /// ratio. Time moves need only the prior ratio; temperature moves need neither.
 ///
@@ -166,6 +167,12 @@ use io::chrono_inputs::ChronologyInputs;
 ///
 /// # Rejection checks and caller responsibilities
 ///
+/// [`AcceptanceConstructor::check_prior_ratio`] calculates and caches the move
+/// correction before forward simulation. A negative-infinite correction rejects
+/// the proposal immediately. The full acceptance step consumes the cached value
+/// once; callers that omit the early check calculate it during acceptance instead.
+/// A new early check or an update to the proposal scales clears the old cache.
+///
 /// - Before simulation/acceptance, the profile generator checks equal coordinate
 ///   lengths, at least two nodes, `K < step_max`, finite coordinates, inclusive
 ///   global time/temperature bounds, strictly directed time gaps `> min_time`,
@@ -209,6 +216,9 @@ pub struct BayesianWalk{
     /// Whether the protected time-zero endpoint is last (geological time).
     /// Also selects the birth anchor used to reconstruct proposal support.
     pub fixed_point_last: bool,
+    /// Log prior/proposal correction prepared for the next acceptance decision.
+    /// Consumed once; `None` makes direct acceptance calls calculate it on demand.
+    cached_log_prior_ratio: Option<Float>,
     
 
 
@@ -232,6 +242,7 @@ impl BayesianWalk {
             move_probs: walker.move_probs,
             move_sigmas: walker.move_sigmas,
             fixed_point_last: walker.fixed_point_last,
+            cached_log_prior_ratio: None,
         })
     }
     /// Copy all proposal scales after tuning, keeping acceptance in sync with generation.
@@ -241,6 +252,7 @@ impl BayesianWalk {
 
     pub fn update_move_sigmas(&mut self, new_sigmas: &MoveSigmas) {
         self.move_sigmas = new_sigmas.clone();
+        self.cached_log_prior_ratio = None;
     }
    
     /// Store the log likelihood of the newly accepted current profile.
@@ -456,6 +468,22 @@ impl BayesianWalk {
         log_ratio
     }
 
+    /// Calculate the move's log prior/proposal correction without simulating a profile.
+    fn calculate_prior_ratio(
+        &self,
+        trial_profile: &TimeTempProfile,
+        current_profile: &TimeTempProfile,
+        move_kind: MoveKind,
+        k_choice: usize,
+    ) -> Float {
+        match move_kind {
+            MoveKind::Birth => self.birth_prior_ratio(trial_profile, current_profile, k_choice),
+            MoveKind::Death => self.death_prior_ratio(trial_profile, current_profile, k_choice),
+            MoveKind::Time => self.time_prior_ratio(trial_profile, current_profile, k_choice),
+            MoveKind::Temp => 0.0,
+        }
+    }
+
     /// Apply a Bayesian walk decision and return acceptance plus diagnostic metadata.
     ///
     /// On acceptance, update the stored likelihood and the affected current-profile
@@ -469,6 +497,8 @@ impl BayesianWalk {
     /// prior ratio, and the temperature correction is zero. Negative-infinite
     /// and NaN thresholds fail the comparison. Initialization bypasses this test
     /// entirely; callers must validate the trial before calling this method.
+    /// Consumes the correction cached by the early check, or calculates it here
+    /// when called directly without a preceding check.
     fn calculate_acceptance_criteria(
         &mut self, 
         ratio_likelihood: Vec<Float>, 
@@ -481,6 +511,7 @@ impl BayesianWalk {
     )-> (bool, AcceptanceInfo) {
 
         let log_likelihood = self.calculate_log_likelihood(ratio_likelihood, age_likelihood);
+        let cached_prior_ratio = self.cached_log_prior_ratio.take();
         match current_profile {
             None => {
                 self.update_likelihood(log_likelihood);
@@ -489,56 +520,21 @@ impl BayesianWalk {
                 return (true, AcceptanceInfo::BayesianWalk { log_likelihood, log_posterior: 0.0 });
             }, 
             Some(current_profile) => {
-               
-                match move_kind {
-                    MoveKind::Birth => {
-                        let prior_ratio = self.birth_prior_ratio(trial_profile, current_profile, k_choice);
+                let prior_ratio = cached_prior_ratio.unwrap_or_else(|| {
+                    self.calculate_prior_ratio(trial_profile, current_profile, move_kind, k_choice)
+                });
+                let accepted = generate_log_open_uniform_random(rng)
+                    < log_likelihood - self.log_likelihood + prior_ratio;
 
-                        if generate_log_open_uniform_random(rng) < log_likelihood - self.log_likelihood + prior_ratio{
-                            self.update_likelihood(log_likelihood);
-                            *current_profile = trial_profile.clone();
-                            (true, AcceptanceInfo::BayesianWalk { log_likelihood, log_posterior: 0.0 })
-                        } else {
-                            (false, AcceptanceInfo::BayesianWalk { log_likelihood, log_posterior: 0.0 })
-                        }
-
-                    },
-                    MoveKind::Death => {
-                        let prior_ratio = self.death_prior_ratio(trial_profile, current_profile, k_choice);
-
-                        if generate_log_open_uniform_random(rng) < log_likelihood - self.log_likelihood + prior_ratio{
-                            self.update_likelihood(log_likelihood);
-                            *current_profile = trial_profile.clone();
-                            (true, AcceptanceInfo::BayesianWalk { log_likelihood, log_posterior: 0.0 })
-                        } else {
-                           (false, AcceptanceInfo::BayesianWalk { log_likelihood, log_posterior: 0.0 })
-                        }
-
-                    },
-                    MoveKind::Time => {
-                        let prior_ratio = self.time_prior_ratio(trial_profile, current_profile, k_choice);
-                        // println!("Time: likelihood: {log_likelihood} - {}, prior_ratio: {prior_ratio}", self.log_likelihood);
-
-                        if generate_log_open_uniform_random(rng) < log_likelihood - self.log_likelihood + prior_ratio{
-                            self.update_likelihood(log_likelihood);
-                            current_profile.times = trial_profile.times.clone();
-                            (true, AcceptanceInfo::BayesianWalk { log_likelihood, log_posterior: 0.0 })
-                        } else {
-                           (false, AcceptanceInfo::BayesianWalk { log_likelihood, log_posterior: 0.0 })
-                        }
-                    },
-                    MoveKind::Temp => {
-
-                        if generate_log_open_uniform_random(rng) < log_likelihood - self.log_likelihood{
-                            self.update_likelihood(log_likelihood);
-                            current_profile.temps = trial_profile.temps.clone();
-                            (true, AcceptanceInfo::BayesianWalk { log_likelihood, log_posterior: 0.0 })
-                        } else {
-                           (false, AcceptanceInfo::BayesianWalk { log_likelihood, log_posterior: 0.0 })
-                        }
+                if accepted {
+                    self.update_likelihood(log_likelihood);
+                    match move_kind {
+                        MoveKind::Birth | MoveKind::Death => *current_profile = trial_profile.clone(),
+                        MoveKind::Time => current_profile.times = trial_profile.times.clone(),
+                        MoveKind::Temp => current_profile.temps = trial_profile.temps.clone(),
                     }
                 }
-                   
+                (accepted, AcceptanceInfo::BayesianWalk { log_likelihood, log_posterior: 0.0 })
             }
 
         }
@@ -687,7 +683,10 @@ impl AcceptorType{
                             rng); 
                         return Ok(result)
                     },
-                    None => return Ok((false, AcceptanceInfo::BayesianWalk { log_likelihood: 0.0, log_posterior: 0.0 }))
+                    None => {
+                        values.cached_log_prior_ratio = None;
+                        return Ok((false, AcceptanceInfo::BayesianWalk { log_likelihood: 0.0, log_posterior: 0.0 }))
+                    }
                 }
 
             },
@@ -753,6 +752,50 @@ impl AcceptanceConstructor{
             acceptor: AcceptorType::new(inputs)?,
             accepted_profiles: None,
         })
+    }
+
+    /// Check whether a trial's prior correction permits forward simulation.
+    ///
+    /// Returns `true` immediately for acceptance types other than Bayesian walk.
+    /// For a Bayesian walk with a current profile, returns `false` when the move
+    /// kind is missing or its log prior/proposal correction is negative infinity.
+    /// Otherwise caches the correction in [`BayesianWalk`] and returns `true`;
+    /// this means only that simulation may proceed, not that the move is accepted.
+    /// Initialization without a current profile needs no correction and returns
+    /// `true`; full acceptance still requires a move kind as usual.
+    ///
+    /// Call after profile constraint validation, before simulation, for every
+    /// trial. Each call discards the previous cache. Pass the same profiles,
+    /// move kind, and index to full acceptance without changing proposal settings
+    /// between the two steps. The full decision consumes the cached value once.
+    pub fn check_prior_ratio(
+        &mut self,
+        trial_profile: &TimeTempProfile,
+        current_profile: &Option<TimeTempProfile>,
+        move_kind: Option<MoveKind>,
+        k_choice: usize,
+    ) -> bool {
+        let AcceptorType::BayesianWalk { values } = &mut self.acceptor else {
+            return true;
+        };
+
+        values.cached_log_prior_ratio = None;
+        let Some(current_profile) = current_profile else {
+            return true;
+        };
+        let Some(move_kind) = move_kind else {
+            return false;
+        };
+
+        let prior_ratio = values.calculate_prior_ratio(
+            trial_profile, current_profile, move_kind, k_choice,
+        );
+        if prior_ratio == Float::NEG_INFINITY {
+            return false;
+        }
+
+        values.cached_log_prior_ratio = Some(prior_ratio);
+        true
     }
 
     /// Return squared normalized residuals between mean simulated and measured fills.
@@ -854,6 +897,157 @@ mod tests {
     use std::fs;
     use io::temp_output_read_write::MeasurementReader;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    /// Build a Bayesian walk acceptor with known likelihood and birth scales.
+    fn bayesian_walk_acceptor() -> AcceptanceConstructor {
+        let mut inputs = ChronologyInputs::default();
+        inputs.setup.acceptance = 'B';
+        inputs.setup.profile_generation = 'W';
+        inputs.setup.time_unit = TimeUnit::Second;
+        inputs.constraints.temp_range = (0.0, 100.0);
+        inputs.random_walk.s_time_birth = 1.0;
+        inputs.random_walk.s_temp_birth = 40.0;
+        inputs.measurement.age = vec![10.0];
+        inputs.measurement.age_error = vec![1.0];
+        inputs.measurement.fill_ratio_error = vec![1.0];
+        AcceptanceConstructor::new(&inputs).unwrap()
+    }
+
+    /// Borrow the Bayesian state for prior-cache assertions.
+    fn bayesian_values(acceptor: &mut AcceptanceConstructor) -> &mut BayesianWalk {
+        match &mut acceptor.acceptor {
+            AcceptorType::BayesianWalk { values } => values,
+            _ => panic!("expected a Bayesian walk"),
+        }
+    }
+
+    #[test]
+    /// Non-walk acceptance types bypass the early check without inspecting profiles.
+    fn other_acceptors_bypass_prior_check() {
+        let malformed = TimeTempProfile { times: vec![], temps: vec![] };
+        let mut acceptor = bayesian_walk_acceptor();
+        for kind in [AcceptorType::BayesianRandom, AcceptorType::FrequentistRandom,
+            AcceptorType::FrequentistWalk]
+        {
+            acceptor.acceptor = kind;
+            assert!(acceptor.check_prior_ratio(
+                &malformed, &Some(malformed.clone()), None, usize::MAX,
+            ));
+        }
+    }
+
+    #[test]
+    /// Impossible birth and reverse-birth support reject before changing chain state.
+    fn impossible_prior_rejects_and_discards_previous_cache() {
+        let mut acceptor = bayesian_walk_acceptor();
+        let simple = TimeTempProfile { times: vec![0.0, 10.0], temps: vec![300.0, 400.0] };
+        let valid = TimeTempProfile { times: vec![0.0, 5.0, 10.0], temps: vec![300.0, 350.0, 400.0] };
+        let unreachable = TimeTempProfile { times: valid.times.clone(), temps: vec![300.0, 375.0, 400.0] };
+        bayesian_values(&mut acceptor).update_likelihood(-123.0);
+
+        for (trial, current, kind) in [
+            (&unreachable, &simple, MoveKind::Birth),
+            (&simple, &unreachable, MoveKind::Death),
+        ] {
+            assert!(acceptor.check_prior_ratio(&valid, &Some(simple.clone()), Some(MoveKind::Birth), 1));
+            assert!(bayesian_values(&mut acceptor).cached_log_prior_ratio.is_some());
+            assert!(!acceptor.check_prior_ratio(trial, &Some(current.clone()), Some(kind), 1));
+            let values = bayesian_values(&mut acceptor);
+            assert!(values.cached_log_prior_ratio.is_none());
+            assert_eq!(values.log_likelihood, -123.0);
+        }
+    }
+
+    #[test]
+    /// Every move uses the prepared correction and consumes it on acceptance or rejection.
+    fn cached_and_direct_decisions_match_for_all_moves() {
+        let simple = TimeTempProfile { times: vec![0.0, 10.0], temps: vec![300.0, 400.0] };
+        let split = TimeTempProfile { times: vec![0.0, 5.0, 10.0], temps: vec![300.0, 350.0, 400.0] };
+        let moved_time = TimeTempProfile { times: vec![0.0, 6.0, 10.0], temps: split.temps.clone() };
+        let moved_temp = TimeTempProfile { times: split.times.clone(), temps: vec![300.0, 351.0, 400.0] };
+        let moved_endpoint = TimeTempProfile { times: vec![0.0, 5.0, 12.0], temps: split.temps.clone() };
+
+        for (before, trial, kind, index) in [
+            (&simple, &split, MoveKind::Birth, 1),
+            (&split, &simple, MoveKind::Death, 1),
+            (&split, &moved_time, MoveKind::Time, 1),
+            (&split, &moved_endpoint, MoveKind::Time, 2),
+            (&split, &moved_temp, MoveKind::Temp, 1),
+        ] {
+            for should_accept in [true, false] {
+                let mut cached = bayesian_walk_acceptor();
+                let mut direct = bayesian_walk_acceptor();
+                let initial_likelihood = if should_accept { -1.0e6 } else { 0.0 };
+                bayesian_values(&mut cached).update_likelihood(initial_likelihood);
+                bayesian_values(&mut direct).update_likelihood(initial_likelihood);
+                let mut cached_current = Some(before.clone());
+                let mut direct_current = cached_current.clone();
+                let expected_ratio = bayesian_values(&mut direct)
+                    .calculate_prior_ratio(trial, before, kind, index);
+                assert!(expected_ratio.is_finite());
+                assert!(cached.check_prior_ratio(trial, &cached_current, Some(kind), index));
+                assert_eq!(bayesian_values(&mut cached).cached_log_prior_ratio, Some(expected_ratio));
+
+                let result = vec![vec![if should_accept { 0.0 } else { 1.0e6 }]];
+                let mut cached_rng = common::random::get_std_rng_for_rep(0);
+                let mut direct_rng = common::random::get_std_rng_for_rep(0);
+                assert_eq!(cached.accept_reject_profile(trial.clone(), &mut cached_current,
+                    Some(kind), index, result.clone(), 1, &mut cached_rng).unwrap(), should_accept);
+                assert_eq!(direct.accept_reject_profile(trial.clone(), &mut direct_current,
+                    Some(kind), index, result, 1, &mut direct_rng).unwrap(), should_accept);
+                assert!(bayesian_values(&mut cached).cached_log_prior_ratio.is_none());
+                assert_eq!(bayesian_values(&mut cached).log_likelihood,
+                    bayesian_values(&mut direct).log_likelihood);
+                let expected = if should_accept { trial } else { before };
+                assert_eq!(cached_current.as_ref().unwrap().times, expected.times);
+                assert_eq!(cached_current.as_ref().unwrap().temps, expected.temps);
+                assert_eq!(cached_current.as_ref().unwrap().times, direct_current.as_ref().unwrap().times);
+                assert_eq!(cached_current.as_ref().unwrap().temps, direct_current.as_ref().unwrap().temps);
+
+                // A later unchecked decision must calculate its own correction.
+                let mut current = Some(before.clone());
+                let invalid = TimeTempProfile { times: split.times.clone(), temps: vec![300.0, 375.0, 400.0] };
+                if kind == MoveKind::Birth {
+                    bayesian_values(&mut cached).update_likelihood(-1.0e6);
+                    assert!(!cached.accept_reject_profile(invalid, &mut current,
+                        Some(kind), 1, vec![vec![0.0]], 1, &mut cached_rng).unwrap());
+                }
+            }
+        }
+    }
+
+    #[test]
+    /// New trials, scale changes, and missing move kinds cannot reuse a previous correction.
+    fn prior_cache_is_reset_between_trials_and_scale_updates() {
+        let mut acceptor = bayesian_walk_acceptor();
+        let simple = TimeTempProfile { times: vec![0.0, 10.0], temps: vec![300.0, 400.0] };
+        let split = TimeTempProfile { times: vec![0.0, 5.0, 10.0], temps: vec![300.0, 350.0, 400.0] };
+        let mut current = Some(simple.clone());
+        assert!(acceptor.check_prior_ratio(&split, &current, Some(MoveKind::Birth), 1));
+        let scales = bayesian_values(&mut acceptor).move_sigmas.clone();
+        bayesian_values(&mut acceptor).update_move_sigmas(&scales);
+        assert!(bayesian_values(&mut acceptor).cached_log_prior_ratio.is_none());
+
+        assert!(acceptor.check_prior_ratio(&split, &current, Some(MoveKind::Birth), 1));
+        assert!(acceptor.check_prior_ratio(&simple, &current, Some(MoveKind::Temp), 1));
+        assert_eq!(bayesian_values(&mut acceptor).cached_log_prior_ratio, Some(0.0));
+        assert!(!acceptor.check_prior_ratio(&split, &current, None, 1));
+        assert!(bayesian_values(&mut acceptor).cached_log_prior_ratio.is_none());
+
+        assert!(acceptor.check_prior_ratio(&split, &current, Some(MoveKind::Birth), 1));
+        let mut rng = common::random::get_std_rng_for_rep(0);
+        assert!(!acceptor.accept_reject_profile(split.clone(), &mut current, None,
+            1, vec![vec![0.0]], 1, &mut rng).unwrap());
+        assert!(bayesian_values(&mut acceptor).cached_log_prior_ratio.is_none());
+
+        assert!(acceptor.check_prior_ratio(&split, &current, Some(MoveKind::Birth), 1));
+        let mut initial = None;
+        assert!(acceptor.check_prior_ratio(&simple, &initial, Some(MoveKind::Temp), 0));
+        assert!(bayesian_values(&mut acceptor).cached_log_prior_ratio.is_none());
+        assert!(acceptor.accept_reject_profile(simple.clone(), &mut initial,
+            Some(MoveKind::Temp), 0, vec![vec![0.0]], 1, &mut rng).unwrap());
+        assert_eq!(initial.unwrap().times, simple.times);
+    }
 
     #[test]
     /// Verify that writes full batches and flushes only remaining accepted profiles.

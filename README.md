@@ -60,7 +60,7 @@ copies this file into the experiment directory before starting a run.
 | Crate | Purpose | Workspace Dependencies | External Dependencies |
 | --- | --- | --- | --- |
 | `common` | Shared structs and backend behaviour | — |`rand` 0.10.0, `rand_distr` 0.6.0, `ndarray` 0.17.2, `serde` 1.0, bincode `2.0`|
-| `phyics` | Crystal geometry, numerical operations, rate equations, and time-temperature profiles | `common` |`rand` 0.10.0,  `ndarray` 0.17.2 |
+| `physics` | Crystal geometry, numerical operations, rate equations, and time-temperature profiles | `common` |`rand` 0.10.0,  `ndarray` 0.17.2 |
 | `io` | Grouped simulation inputs, defaults, and TOML loading |`common` | `csv` 1.3, `toml` 0.8, `plotters` 0.3.7, `serde` 1.0, `arrow` 60.1, `parquet` 60.1, bincode `2.0`  |
 | `mc` | Monte Carlo simulation setup and state management | `common`, `physics` `io` | `rand` 0.10.0, `serde` 1.0, `rayon` 1.12.0 |
 | `chronology` | Thermochronology simulation setup and state management | `common`, `physics`, `io`, `mc` | `rand` 0.10.0, `statrs` 0.19, `serde` 1.0 |

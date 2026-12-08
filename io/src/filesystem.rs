@@ -47,7 +47,7 @@ pub enum RunType {
 } 
 impl std::str::FromStr for RunType {
     type Err = String;
-
+    /// Generates [`RunType`] from a string  
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         match value.to_lowercase().as_str() {
             "run" => Ok(Self::Run),
@@ -215,6 +215,7 @@ fn validate_folder_name(name: &OsStr) -> bool {
         && components.next().is_none()
 
 }
+/// Checks that the name of the given directory is in a valid format and exists
 fn validate_given_name(run_directory: &Path, folder_name: Option<OsString>,) -> Result< Option<PathBuf>, FilesystemError>{
     
     match folder_name {
@@ -327,20 +328,21 @@ enum InputKind {
 }
 
 impl InputKind {
+    /// Returns the Default input file name for a Monte Carlo or chronology experiment 
     fn default_name(self) -> &'static str {
         match self {
             Self::MonteCarlo => "input.toml",
             Self::Chronology => "chron_input.toml",
         }
     }
-
+    /// Checks if a file has been specified overriding other defaults
     fn flag(self) -> &'static str {
         match self {
             Self::MonteCarlo => "--input",
             Self::Chronology => "--time",
         }
     }
-
+    /// Looks in the file to check what options are there to match the file to its type
     fn matches(self, root: &toml::Table) -> bool {
         let monte_carlo = root.get("shared_settings").is_some_and(toml::Value::is_table);
         let chronology = ["setup", "measurement", "constraints", "random_profiles",
@@ -360,6 +362,7 @@ fn discover_input(
     requested: Option<&OsStr>,
     kind: InputKind,
 ) -> Result<PathBuf, FilesystemError> {
+
     if let Some(name) = requested {
         let path = directory.join(name);
         if !path.is_file() {
@@ -409,6 +412,7 @@ fn discover_input(
     }
 }
 
+/// Verifies an existing run directory and its constituent parts
 fn verify_directory(run_directory: &Path, folder_name: Option<OsString>, input_file: &Option<OsString>) -> Result<(PathBuf, PathBuf, PathBuf), FilesystemError> {
     let name = folder_name.ok_or_else(|| FilesystemError::ArgumentsIn {
         source: "A restart requires an experiment folder".into(),
@@ -904,6 +908,7 @@ mod tests {
     }
 
     #[test]
+    /// Verify that both kinds of input file can be found and that defaults are preferred.
     fn discovers_both_kinds_and_prefers_defaults() {
         let directory = std::env::temp_dir().join(format!("restart_discovery_{}", std::process::id()));
         fs::create_dir_all(&directory).unwrap();
@@ -930,6 +935,7 @@ mod tests {
     }
 
     #[test]
+    /// Verify that a restarted run needs a folder that contains input files
     fn restart_requires_existing_folder_and_reports_missing_inputs() {
         let directory = std::env::temp_dir().join(format!("restart_missing_{}", std::process::id()));
         fs::create_dir_all(&directory).unwrap();

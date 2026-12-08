@@ -65,7 +65,8 @@ impl ChronologyExperiment {
     /// Evaluate up to `trial_num` proposals and persist accepted profiles.
     ///
     /// Creates/replaces the chronology file in the existing output directory.
-    /// Invalid proposals count toward the trial limit but skip forward simulation.
+    /// Invalid proposals and negative-infinite Bayesian walk prior corrections
+    /// count toward the trial limit but skip forward simulation.
     /// The current Bayesian walk profile is updated by acceptance; remaining
     /// records are flushed on success. Generation, simulation, and I/O errors propagate.
     pub fn run_experiment(
@@ -88,6 +89,12 @@ impl ChronologyExperiment {
                         continue
                         },
                 Some(trial_profile) =>{
+                    if !self.acceptor.check_prior_ratio(
+                        &trial_profile, current_profile, move_kind, k_choice,
+                    ) {
+                        eprintln!("Profile {}/{trial_num} rejected by prior | {acct_cnt} accepted! ", num + 1);
+                        continue;
+                    }
                     let profile = generate_profile(&trial_profile, self.time_unit)?;
                     let result = self.monte_carlo.run_to_final_ratio_only(profile, num)?;
                     acct_cnt += self.acceptor.accept_reject_profile(
@@ -117,7 +124,8 @@ impl ChronologyExperiment {
     /// Evaluates a starting profile, then adapts scales until convergence or the
     /// window limit. Copies tuned scales into the generator and acceptance rule.
     /// Invalid settings, failed initialization, and simulation errors are returned.
-    /// No production output file is configured by this method.
+    /// Impossible prior corrections skip simulation and count as rejected moves
+    /// in the tuning window. No production output file is configured here.
     pub fn run_burn_in(
         &mut self, 
         inputs: &ChronologyInputs, 
@@ -167,6 +175,12 @@ impl ChronologyExperiment {
                     trial_move.record(false);
                     continue
                 }
+                if !self.acceptor.check_prior_ratio(
+                    &trial_profile, &current_profile, Some(move_kind), k_choice,
+                ) {
+                    trial_move.record(false);
+                    continue;
+                }
                 
                 let profile = generate_profile(&trial_profile, self.time_unit)?;
                 let result = self.monte_carlo.run_to_final_ratio_only(profile, mc_trial_num)?;
@@ -191,9 +205,7 @@ impl ChronologyExperiment {
             match &mut self.acceptor.acceptor {
                 AcceptorType::BayesianWalk{values} => 
                     values.update_move_sigmas(&burn.walker_alt.move_sigmas),
-                    // values.update_birth_sigmas(
-                    //     burn.walker_alt.move_sigmas.time_birth*burn.walker_alt.move_sigmas.temp_birth
-                    // ),
+                    
                 _ => unreachable!("Acceptor type should always be BayesianWalk for Burn in")
             };
 
@@ -243,4 +255,78 @@ impl ChronologyExperiment {
 
 
 
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use io::temp_output_read_write::MeasurementReader;
+    use common::results::AcceptedProfile;
+    use std::{fs, time::{SystemTime, UNIX_EPOCH}};
+
+    #[test]
+    /// Production prior rejections leave the chain unchanged and never call the simulator.
+    fn impossible_priors_skip_production_simulation() {
+        let mut inputs = ChronologyInputs::default();
+        inputs.setup.acceptance = 'B';
+        inputs.setup.profile_generation = 'W';
+        inputs.setup.time_unit = TimeUnit::Second;
+        inputs.constraints.age_range = (0.0, 20.0);
+        inputs.constraints.temp_range = (0.0, 200.0);
+        inputs.constraints.min_time = 0.0;
+        inputs.constraints.min_temp = 0.0;
+        inputs.random_walk.p_birth = 0.5;
+        inputs.random_walk.p_death = 0.5;
+        inputs.random_walk.p_time = 0.0;
+        inputs.random_walk.p_temp = 0.0;
+        inputs.random_walk.s_time_birth = 1.0;
+        inputs.random_walk.s_temp_birth = 0.0;
+        inputs.random_walk.monotonicity = 'I';
+        let mut experiment = ChronologyExperiment {
+            generator: ProfileType::new(&inputs).unwrap(),
+            acceptor: AcceptanceConstructor::new(&inputs).unwrap(),
+            // Deliberately omit the physical state: any simulation call would
+            // index the absent cube and panic. Valid profile proposals must be
+            // rejected first because the birth width is zero in both directions.
+            monte_carlo: MonteCarloSimulation {
+                cubes: vec![], time_temperature: vec![], transitions: vec![],
+                trap_generators: vec![], filling: vec![], retrapping: vec![],
+                initial_traps: vec![], initial_holes: vec![],
+                repetitions: 1, experiments: 1,
+            },
+            time_unit: TimeUnit::Second,
+            temp_unit: TemperatureUnit::Celsius,
+        };
+        let before = TimeTempProfile {
+            times: vec![0.0, 5.0, 10.0], temps: vec![300.0, 350.0, 400.0],
+        };
+        assert!(experiment.generator.check_profile(&before));
+        let mut current = Some(before.clone());
+        if let AcceptorType::BayesianWalk { values } = &mut experiment.acceptor.acceptor {
+            values.update_likelihood(-123.0);
+        }
+        let unique = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let directory = std::env::temp_dir().join(format!(
+            "mcrustlum_prior_skip_{}_{unique}", std::process::id(),
+        ));
+        fs::create_dir(&directory).unwrap();
+        let filesystem = FileSystemControl {
+            temporary_directory: directory.clone(),
+            input_file: directory.join("input.toml"), chron_input_file: None,
+            experiment_directory: directory.clone(),
+        };
+        let mut rng = get_std_rng_for_rep(0);
+        experiment.run_experiment(&filesystem, 20, &mut current, &mut rng).unwrap();
+        assert_eq!(current.as_ref().unwrap().times, before.times);
+        assert_eq!(current.as_ref().unwrap().temps, before.temps);
+        if let AcceptorType::BayesianWalk { values } = &experiment.acceptor.acceptor {
+            assert_eq!(values.log_likelihood, -123.0);
+        }
+        let mut reader = MeasurementReader::<AcceptedProfile>::create(
+            filesystem.get_temporary_chronology_file(),
+        ).unwrap();
+        assert!(reader.next_record().unwrap().is_none());
+        drop(reader);
+        fs::remove_dir_all(directory).unwrap();
+    }
 }

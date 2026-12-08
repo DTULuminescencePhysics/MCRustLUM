@@ -92,8 +92,9 @@ The original single positional experiment-folder name is also supported."
 
 For multiple threads: 
 ```console
-RAYON_NUM_THREADS=#1 cargo run -p luminescence -- [Options]
+RAYON_NUM_THREADS=# cargo run -p luminescence -- [Options]
 ```
+Where the number of threads can be specified.
 ## Output
 The output behaviour needs to be overhauled to produce better outputs files 
 that can be easily used in other graphing software or for further result 

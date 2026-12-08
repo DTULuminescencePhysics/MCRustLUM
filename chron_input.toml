@@ -18,7 +18,7 @@ age = [0.5]
 age_error = [0.075]
 
 [constraints]
-fixed_temp_point_range = [20,30]
+fixed_temp_point_range = [20.0,30.0]
 age_range = [0.55,0.0]
 temp_range = [0.0, 150.0]
 step_max = 182500000

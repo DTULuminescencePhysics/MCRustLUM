@@ -81,9 +81,9 @@ cargo run --release -p luminescence -- [Options]
 | -r | --repetitions | NUMBER  | Repetitions | 1000 |
 | -e | --experiments | NUMBER  | Experiments | 1 |
 | -s | --seed | NUMBER  | Random seed | 0 |
-| -m | --monte | BOOLEAN | Run a Monte Carlo Simulation | TRUE |
-| -i | --input | NAME |  Input toml file | input.toml |
-| -c | --chron | BOOLEAN | Run a Thermochronology experiment | FALSE |
+| -m | --monte | NAME | Run/ Process/ Plot/ None a Monte Carlo Simulation, Process and Plot require a folder to be specified and a run to be completed | Run |
+| -i | --input | NAME | Input toml file | input.toml |
+| -c | --chron | NAME | Run/ Process/ Plot/ None a Thermochronology experiment, Process and Plot require a folder to be specified and a run to be completed | None |
 | -p | --profiles | NUMBER  | Number of profiles to test during a thermochronology experiment | 10000 |
 | -t | --time | NAME | Thermochronology input toml file | chron_input.toml |
 | -h | --help | — | Show help information | — |

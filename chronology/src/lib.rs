@@ -33,7 +33,6 @@ use crate::analyse::build_profile_grid;
 use crate::system_setup::ChronologyExperiment;
 use common::results::TimeTempProfile;
 use io::filesystem::{FileSystemControl, RunType};
-use io::errors::PlotError;
 use io::chrono_plotting::{ProfileHeatmapOptions, plot_accepted_profiles, plot_profile_grid_heatmap};
 use io::inputs::{read_inputs, ResolvedExperiment};
 use io::chrono_inputs::{ChronologyInputs,read_chrono_inputs};

@@ -739,6 +739,7 @@ pub fn plot_accepted_profiles(
 
     let mut lines: Vec<Line> = Vec::new();
     let mut label = Some("Other accepted profiles".into());
+    let mut label2 = Some("Frequentist p >= 0.5".into());
     while let Some(accepted_profile) = reader.next_record()? {
         for time in &accepted_profile.profile.times {
                 time_min = time_min.min(*time);
@@ -757,9 +758,14 @@ pub fn plot_accepted_profiles(
             &accepted_profile.acceptance,
             AcceptanceInfo::Frequentist { p_test }
                 if *p_test >= 0.5
-        ){
+        ){  
+            
+            
             line.update_colour( RGBColor(0, 150, 0));
-            line.update_label( "Frequentist p >= 0.5");
+            if let Some(label) = label2 {
+                line.update_label( label);
+            }
+            label2 = None;
         }else{
             line.update_opacity(0.5);
             label = None;

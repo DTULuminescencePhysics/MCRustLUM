@@ -4,8 +4,6 @@
 
 //! Creation of the directory layout used by a simulation run.
 
-use parquet::file;
-
 use crate::errors::FilesystemError;
 use std::{ffi::{OsStr, OsString}, fs, path::{Component, Path, PathBuf}};
 
@@ -18,15 +16,17 @@ Options:
   -r,  --repetitions NUMBER  Repetitions (default: 1000)
   -e,  --experiments NUMBER  Experiments (default: 1)
   -s,  --seed        NUMBER  Random seed (default: 0)
-  -m,  --monte       TYPE    Run/ Process/ Plot/ None a Monte Carlo Simulation,
+  -m,  --monte       NAME    Run/ Process/ Plot/ None a Monte Carlo Simulation,
                              Process and Plot require a folder 
                              to be specified (default: Run)
   -i,  --input       NAME    Input toml file (default: input.toml)
-  -c,  --chron       TYPE    Run/ Process/ Plot/ None a Thermochronology experiment, 
+  -c,  --chron       NAME    Run/ Process/ Plot/ None a Thermochronology experiment, 
                              Process and Plot require a folder 
                              to be specified (default: None)
   -p,  --profiles    NUMBER  Number of profiles to test during a thermochronology experiment (default: 10000)
   -t,  --time        NAME    Thermochronology input toml file (default: chron_input.toml)
+                             Restart inputs are discovered in the run folder
+                             when --input / --time are omitted.
   -h,  --help                Show this help 
 
 The original single positional experiment-folder name is also supported.";
@@ -79,9 +79,9 @@ pub struct RunArguments {
     pub tc: RunType,
     /// Number of chronology profile trials; defaults to 10,000.
     pub profiles:usize,
-    /// Optional simulation input filename; none uses `input.toml`.
+    /// Optional simulation input filename; none uses `input.toml` or discovers it on restart.
     pub input_file: Option<OsString>,
-    /// Optional chronology input filename; none uses `chron_input.toml`.
+    /// Optional chronology input filename; none uses `chron_input.toml` or discovers it on restart.
     pub chrono_input_file: Option<OsString>,
 }
 
@@ -221,7 +221,7 @@ fn validate_given_name(run_directory: &Path, folder_name: Option<OsString>,) -> 
         Some(name) => { 
             if validate_folder_name(&name) {
                 let experiment_directory = run_directory.join(name);
-                match fs::create_dir_all(&experiment_directory) {
+                match fs::create_dir(&experiment_directory) {
                     Result::Ok(()) => return Ok(Some(experiment_directory)),
                     Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(None),
                     Err(source) => {
@@ -245,7 +245,9 @@ fn validate_given_name(run_directory: &Path, folder_name: Option<OsString>,) -> 
 /// A supplied name creates `run/<name>`. With no name or folder already exists,
 ///  the first available `run/experiment_N` directory is selected, starting at one. 
 fn create_directory(starting_directory: &PathBuf, run_directory: &PathBuf, folder_name: Option<OsString>, input_file: &Option<OsString>) -> Result<(PathBuf, PathBuf, PathBuf), FilesystemError> {
-   
+    fs::create_dir_all(run_directory)
+        .map_err(operation_error("create run directory", run_directory))?;
+
     let exp_dir = validate_given_name(run_directory, folder_name)?;
     let experiment_directory = match exp_dir {
         None => {
@@ -255,7 +257,7 @@ fn create_directory(starting_directory: &PathBuf, run_directory: &PathBuf, folde
                 match exp_dir {
                     None => continue, 
                     Some(dir) => {
-                        match fs::create_dir_all(&dir) {
+                        match fs::create_dir(&dir) {
                             Result::Ok(()) => {
                                 exp_dir = Some(dir.clone()); 
                                 break
@@ -317,44 +319,117 @@ fn create_directory(starting_directory: &PathBuf, run_directory: &PathBuf, folde
 
 }
 
-fn verify_directory(run_directory: &Path, folder_name: Option<OsString>, input_file: &Option<OsString>) -> Result<(PathBuf, PathBuf, PathBuf), FilesystemError> {
+/// Input kind used to distinguish configuration files without resolving experiments.
+#[derive(Clone, Copy)]
+enum InputKind {
+    MonteCarlo,
+    Chronology,
+}
 
-    let exp_dir = validate_given_name(run_directory, folder_name)?;
-    let experiment_directory =  match exp_dir {
-            None =>  return Err(FilesystemError::ArgumentsIn { source: "Could not verify the given folder name".into() } ),
-            Some( dir) => dir
+impl InputKind {
+    fn default_name(self) -> &'static str {
+        match self {
+            Self::MonteCarlo => "input.toml",
+            Self::Chronology => "chron_input.toml",
+        }
+    }
+
+    fn flag(self) -> &'static str {
+        match self {
+            Self::MonteCarlo => "--input",
+            Self::Chronology => "--time",
+        }
+    }
+
+    fn matches(self, root: &toml::Table) -> bool {
+        let monte_carlo = root.get("shared_settings").is_some_and(toml::Value::is_table);
+        let chronology = ["setup", "measurement", "constraints", "random_profiles",
+            "random_walk", "burn_in", "grid_options"]
+            .iter().any(|key| root.get(*key).is_some_and(toml::Value::is_table));
+        match self {
+            Self::MonteCarlo => monte_carlo && !chronology,
+            Self::Chronology => chronology && !monte_carlo,
+        }
+    }
+}
+
+/// Honor explicit filenames, otherwise prefer the default and discover by TOML sections.
+/// Full configuration validation remains the responsibility of the input readers.
+fn discover_input(
+    directory: &Path,
+    requested: Option<&OsStr>,
+    kind: InputKind,
+) -> Result<PathBuf, FilesystemError> {
+    if let Some(name) = requested {
+        let path = directory.join(name);
+        if !path.is_file() {
+            return Err(FilesystemError::Operation {
+                action: "read input file",
+                path,
+                source: std::io::Error::new(std::io::ErrorKind::NotFound, "Not a regular file"),
+            });
+        }
+        return Ok(path);
+    }
+
+    let matches = |path: &Path| -> Result<bool, FilesystemError> {
+        let contents = fs::read_to_string(path)
+            .map_err(operation_error("read input file", path))?;
+        Ok(toml::from_str::<toml::Table>(&contents)
+            .is_ok_and(|root| kind.matches(&root)))
     };
+    let default = directory.join(kind.default_name());
+    if default.is_file() && matches(&default)? {
+        return Ok(default);
+    }
 
+    let mut candidates = Vec::new();
+    for entry in fs::read_dir(directory)
+        .map_err(operation_error("scan input directory", directory))? {
+        let path = entry.map_err(operation_error("read directory entry", directory))?.path();
+        if path.is_file()
+            && path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("toml"))
+            && matches(&path)? {
+            candidates.push(path);
+        }
+    }
+    candidates.sort();
+    match candidates.as_slice() {
+        [path] => Ok(path.clone()),
+        [] => Err(FilesystemError::ArgumentsIn {
+            source: format!("No {} input found in {}; specify {} explicitly",
+                kind.default_name(), directory.display(), kind.flag()),
+        }),
+        _ => Err(FilesystemError::ArgumentsIn {
+            source: format!("Multiple inputs matching {} in {}: {}; specify {} explicitly",
+                kind.default_name(), directory.display(),
+                candidates.iter().map(|p| p.file_name().unwrap().to_string_lossy())
+                    .collect::<Vec<_>>().join(", "), kind.flag()),
+        }),
+    }
+}
+
+fn verify_directory(run_directory: &Path, folder_name: Option<OsString>, input_file: &Option<OsString>) -> Result<(PathBuf, PathBuf, PathBuf), FilesystemError> {
+    let name = folder_name.ok_or_else(|| FilesystemError::ArgumentsIn {
+        source: "A restart requires an experiment folder".into(),
+    })?;
+    if !validate_folder_name(&name) {
+        return Err(FilesystemError::InvalidFolderName { name: name.into() });
+    }
+    let experiment_directory = run_directory.join(name);
+    if !experiment_directory.is_dir() {
+        return Err(FilesystemError::Operation {
+            action: "open experiment directory",
+            path: experiment_directory,
+            source: std::io::Error::new(std::io::ErrorKind::NotFound, "Not an existing directory"),
+        });
+    }
+    let input_file = discover_input(&experiment_directory, input_file.as_deref(), InputKind::MonteCarlo)?;
     let temporary_directory = experiment_directory.join("tmp");
     fs::create_dir_all(&temporary_directory)
         .map_err(operation_error("create temporary directory", &temporary_directory))?;
-
-    let input_file = match input_file {
-        Some(filename) => {
-            let name = filename.clone().into_string()
-                .map_err(|_| 
-                    FilesystemError::Operation {
-                        action: "Could not convert filename to string", 
-                        path: PathBuf::from("."), 
-                        source: std::io::Error::new(
-                            std::io::ErrorKind::InvalidInput,
-                            "Not able to convert OSstring to string",)
-                                })?;
-                experiment_directory.join(name)
-        }
-        None => { experiment_directory.join("input.toml")}
-    };
-    if !input_file.is_file() {
-        return Err(FilesystemError::Operation { action: "Check if input file exists".into(), 
-                                                path: input_file, source: std::io::Error::new(
-                                                    std::io::ErrorKind::AddrNotAvailable,
-                                                    "Not able to find input file",)
-                                                        }) 
-    }
-    return Ok((experiment_directory, temporary_directory, input_file))
-
+    Ok((experiment_directory, temporary_directory, input_file))
 }
-
 
 
 /// Moves an input file into the experiment folder
@@ -441,45 +516,11 @@ impl FileSystemControl {
         }?;
         
         let chron_input_file = match arguments.tc {
-            RunType::Process | RunType::Plot => {
-                match &arguments.chrono_input_file {
-                    Some(filename) => {
-                        let name = filename.clone().into_string()
-                            .map_err(|_| 
-                                FilesystemError::Operation {
-                                    action: "Could not convert filename to string", 
-                                    path: PathBuf::from("."), 
-                                    source: std::io::Error::new(
-                                        std::io::ErrorKind::InvalidInput,
-                                        "Not able to convert OSstring to string",)
-                        })?;
-                        let filename = experiment_directory.join(name);
-                    
-                        if !filename.is_file() {
-                            return Err(FilesystemError::Operation { action: "Check if input file exists".into(), 
-                                path: input_file, source: std::io::Error::new(
-                                    std::io::ErrorKind::AddrNotAvailable,
-                                    "Not able to find input file",)
-                                        })
-                        } else {
-                            Some(filename)
-                        } 
-                        }
-                    None => {
-                        let filename = experiment_directory.join("chron_input.toml");
-                
-                        if !filename.is_file() {
-                            return Err(FilesystemError::Operation { action: "Check if input file exists".into(), 
-                                path: input_file, source: std::io::Error::new(
-                                    std::io::ErrorKind::AddrNotAvailable,
-                                    "Not able to find input file",)
-                                        })
-                        } else {
-                            Some(filename)
-                        } 
-                    }
-                }
-            },
+            RunType::Process | RunType::Plot => Some(discover_input(
+                &experiment_directory,
+                arguments.chrono_input_file.as_deref(),
+                InputKind::Chronology,
+            )?),
             RunType::Run => { 
                 match &arguments.chrono_input_file {
                     Some(filename) => {
@@ -690,7 +731,6 @@ impl FileSystemControl {
 
 
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -761,23 +801,24 @@ mod tests {
     fn named_experiment_contains_tmp_and_an_input_copy() {
         let starting_directory = temporary_starting_directory("named");
 
-        let experiment_directory =
-            create_directory(&starting_directory.join("run"), Some("my_experiment".into()))
-                .unwrap();
+        let (experiment_directory, temporary_directory, input_file) = create_directory(
+            &starting_directory,
+            &starting_directory.join("run"),
+            Some("my_experiment".into()),
+            &None,
+        ).unwrap();
+        assert_eq!(input_file, experiment_directory.join("input.toml"));
 
         assert_eq!(
             experiment_directory,
             starting_directory.join("run/my_experiment")
         );
-        let temporary_directory = experiment_directory.join("tmp");
-        fs::create_dir(&temporary_directory).unwrap();
-        for name in ["input.toml", "chron_input.toml"] {
-            let copied = move_input_file(
-                name, &starting_directory, &experiment_directory, &temporary_directory,
-            ).unwrap();
-            assert_eq!(copied, experiment_directory.join(name));
-            assert!(starting_directory.join(name).is_file());
-        }
+        let copied = move_input_file(
+            "chron_input.toml", &starting_directory, &experiment_directory, &temporary_directory,
+        ).unwrap();
+        assert_eq!(copied, experiment_directory.join("chron_input.toml"));
+        assert!(starting_directory.join("input.toml").is_file());
+        assert!(starting_directory.join("chron_input.toml").is_file());
         assert!(temporary_directory.is_dir());
         assert_eq!(
             fs::read_to_string(experiment_directory.join("input.toml")).unwrap(),
@@ -797,7 +838,9 @@ mod tests {
         fs::create_dir(starting_directory.join("run")).unwrap();
         fs::create_dir(starting_directory.join("run/experiment_1")).unwrap();
 
-        let experiment_directory = create_directory(&starting_directory.join("run"), None).unwrap();
+        let (experiment_directory, _, _) = create_directory(
+            &starting_directory, &starting_directory.join("run"), None, &None,
+        ).unwrap();
 
         assert_eq!(
             experiment_directory,
@@ -813,13 +856,22 @@ mod tests {
         let run_directory = starting_directory.join("run");
 
         assert!(!validate_folder_name(OsStr::new("parent/child")));
-        let invalid = create_directory(&run_directory, Some("parent/child".into())).unwrap();
+        let (invalid, _, _) = create_directory(
+            &starting_directory, &run_directory, Some("parent/child".into()), &None,
+        ).unwrap();
         assert_eq!(invalid, run_directory.join("experiment_1"));
         assert!(!run_directory.join("parent").exists());
 
-        let named = create_directory(&run_directory, Some("existing".into())).unwrap();
+        let (named, _, _) = create_directory(
+            &starting_directory, &run_directory, Some("existing".into()), &None,
+        ).unwrap();
+        let preserved = named.join("input.toml");
+        fs::write(&preserved, "existing input must remain unchanged").unwrap();
         assert_eq!(named, run_directory.join("existing"));
-        let existing = create_directory(&run_directory, Some("existing".into())).unwrap();
+        let (existing, _, _) = create_directory(
+            &starting_directory, &run_directory, Some("existing".into()), &None,
+        ).unwrap();
+        assert_eq!(fs::read_to_string(preserved).unwrap(), "existing input must remain unchanged");
         assert_eq!(existing, run_directory.join("experiment_2"));
         assert!(named.is_dir());
 
@@ -832,12 +884,10 @@ mod tests {
         let starting_directory = temporary_starting_directory("missing_input");
         let input_path = starting_directory.join("input.toml");
         fs::remove_file(&input_path).unwrap();
-        let experiment_directory = create_directory(&starting_directory.join("run"), None).unwrap();
+        let experiment_directory = starting_directory.join("run/experiment_1");
         let temporary_directory = experiment_directory.join("tmp");
-        fs::create_dir(&temporary_directory).unwrap();
-
-        let error = move_input_file(
-            "input.toml", &starting_directory, &experiment_directory, &temporary_directory,
+        let error = create_directory(
+            &starting_directory, &starting_directory.join("run"), None, &None,
         ).unwrap_err();
 
         match error {
@@ -851,5 +901,47 @@ mod tests {
         assert!(temporary_directory.is_dir());
         assert!(!experiment_directory.join("input.toml").exists());
         fs::remove_dir_all(starting_directory).unwrap();
+    }
+
+    #[test]
+    fn discovers_both_kinds_and_prefers_defaults() {
+        let directory = std::env::temp_dir().join(format!("restart_discovery_{}", std::process::id()));
+        fs::create_dir_all(&directory).unwrap();
+        fs::write(directory.join("simulation.toml"), "[shared_settings]\nexperiment_list = []").unwrap();
+        fs::write(directory.join("history.toml"), "[setup]\nprofile_generation = 'W'").unwrap();
+        fs::write(directory.join("unrelated.toml"), "[package]\nname = 'example'").unwrap();
+        fs::write(directory.join("broken.toml"), "not valid toml").unwrap();
+        assert_eq!(discover_input(&directory, None, InputKind::MonteCarlo).unwrap(), directory.join("simulation.toml"));
+        assert_eq!(discover_input(&directory, None, InputKind::Chronology).unwrap(), directory.join("history.toml"));
+        // A misleading default name must not override content-based identification.
+        fs::write(directory.join("input.toml"), "[setup]").unwrap();
+        assert_eq!(discover_input(&directory, None, InputKind::MonteCarlo).unwrap(), directory.join("simulation.toml"));
+        assert!(discover_input(&directory, None, InputKind::Chronology).unwrap_err().to_string().contains("--time"));
+        fs::write(directory.join("input.toml"), "[shared_settings]").unwrap();
+        assert_eq!(discover_input(&directory, None, InputKind::MonteCarlo).unwrap(), directory.join("input.toml"));
+        assert_eq!(discover_input(&directory, Some(OsStr::new("simulation.toml")), InputKind::MonteCarlo).unwrap(), directory.join("simulation.toml"));
+        // Explicit missing files must fail rather than silently selecting another file.
+        assert!(discover_input(&directory, Some(OsStr::new("missing.toml")), InputKind::MonteCarlo).is_err());
+        fs::remove_file(directory.join("input.toml")).unwrap();
+        fs::write(directory.join("second.toml"), "[shared_settings]").unwrap();
+        let message = discover_input(&directory, None, InputKind::MonteCarlo).unwrap_err().to_string();
+        assert!(message.contains("second.toml") && message.contains("simulation.toml") && message.contains("--input"));
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn restart_requires_existing_folder_and_reports_missing_inputs() {
+        let directory = std::env::temp_dir().join(format!("restart_missing_{}", std::process::id()));
+        fs::create_dir_all(&directory).unwrap();
+        assert!(verify_directory(&directory, Some("missing".into()), &None).is_err());
+        assert!(!directory.join("missing").exists());
+        assert!(verify_directory(&directory, Some("../escape".into()), &None).is_err());
+        assert!(discover_input(&directory, None, InputKind::MonteCarlo).unwrap_err().to_string().contains("No input.toml"));
+        fs::write(directory.join("custom.toml"), "[shared_settings]").unwrap();
+        let (experiment, temporary, input) = verify_directory(directory.parent().unwrap(), Some(directory.file_name().unwrap().into()), &None).unwrap();
+        assert_eq!(experiment, directory);
+        assert!(temporary.is_dir());
+        assert_eq!(input, directory.join("custom.toml"));
+        fs::remove_dir_all(directory).unwrap();
     }
 }

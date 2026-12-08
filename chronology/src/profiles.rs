@@ -551,20 +551,39 @@ impl MoveProbabilities {
             k_max: k_max
         }
     }
+    /// Chooses the correct probabilities depending on the size of k
+    fn weights_for_k(&self, k: usize) -> &[Float] {
+        if k == 1 {
+            &self.no_death
+        } else if k == self.k_max {
+            &self.no_birth
+        } else {
+            &self.all
+        }
+    }
+
+    /// Chooses the correct probability 
+    pub fn probability(&self, move_kind: MoveKind, k: usize) -> Float {
+        let weights = self.weights_for_k(k);
+        weights[move_kind.to_index()] / weights.iter().sum::<Float>()
+    }
+
     /// Sample a move, disabling death at one segment and birth at `k_max`.
     ///
     /// Weights must define a valid distribution and the segment count must stay
     /// within the configured limits.
     pub fn choose_step(&self, rng: &mut impl Rng, k:usize) -> MoveKind{
 
-        let index = if k == 1 {
-            generate_weighted_index_random(&self.no_death,rng)
-        } else if k == self.k_max {
-            generate_weighted_index_random(&self.no_birth,rng)
-        } else {
-            generate_weighted_index_random(&self.all, rng)
-        };
+        let index = generate_weighted_index_random(self.weights_for_k(k), rng);
         MoveKind::from_index(index)
+        // let index = if k == 1 {
+        //     generate_weighted_index_random(&self.no_death,rng)
+        // } else if k == self.k_max {
+        //     generate_weighted_index_random(&self.no_birth,rng)
+        // } else {
+        //     generate_weighted_index_random(&self.all, rng)
+        // };
+        // MoveKind::from_index(index)
     }
 
 }

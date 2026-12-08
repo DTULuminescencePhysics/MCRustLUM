@@ -47,4 +47,5 @@ pub mod parquet_write;
 /// Unit-aware readers for Parquet fill statistics and filtered event series.
 pub mod parquet_read;
 
+/// Module to that can plot results from parquet file in human readable csv format
 pub mod output_csv;

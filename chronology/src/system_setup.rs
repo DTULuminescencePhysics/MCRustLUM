@@ -190,9 +190,10 @@ impl ChronologyExperiment {
 
             match &mut self.acceptor.acceptor {
                 AcceptorType::BayesianWalk{values} => 
-                    values.update_birth_sigmas(
-                        burn.walker_alt.move_sigmas.time_birth*burn.walker_alt.move_sigmas.temp_birth
-                    ),
+                    values.update_move_sigmas(&burn.walker_alt.move_sigmas),
+                    // values.update_birth_sigmas(
+                    //     burn.walker_alt.move_sigmas.time_birth*burn.walker_alt.move_sigmas.temp_birth
+                    // ),
                 _ => unreachable!("Acceptor type should always be BayesianWalk for Burn in")
             };
 

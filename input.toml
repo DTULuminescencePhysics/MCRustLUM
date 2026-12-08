@@ -7,7 +7,7 @@
 
 [shared_settings]
 experiment_list = ["experiment_1","experiment_2","experiment_3","experiment_4"]
-time_temperature = "iv"
+time_temperature = "iii"
 cube = "cube_1"
 transitions = "all"
 

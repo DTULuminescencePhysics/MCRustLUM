@@ -31,25 +31,25 @@ constraint_boxes = [[[0.55,0.45],[0.0,150.0]]]
 fixed_intermediate_node_num = true
 intermediate_node_halving_num = 3
 random_segment_kind = 'E' #"Intermediate" avg from 2; "Gradual" avg from 4
-monotonicity = ['D'] # D strictly decreasing; I strictly increasing; V variable 
+monotonicity = ['V'] # D strictly decreasing; I strictly increasing; V variable 
 
 [random_walk]
-k_max = 100
+k_max = 200
 p_birth = 0.15
 p_death = 0.15
 p_time =  0.35 
 p_temp =  0.35 
-s_time_birth = 0.001
-s_temp_birth = 5.0
-s_time = 0.001
-s_temp = 5.0
-maintain_constraint_boxes = false
-monotonicity = 'D'
+s_time_birth = 1.0
+s_temp_birth = 150.0
+s_time = 0.0001
+s_temp = 6.0
+maintain_constraint_boxes = true
+monotonicity = 'V'
 
 [burn_in]
 run = true
 window = 200
-maximum_no_windows = 25
+maximum_no_windows = 50
 stable_window = 3
 birth_range = [0.10, 0.40]
 death_range = [0.10, 0.40]

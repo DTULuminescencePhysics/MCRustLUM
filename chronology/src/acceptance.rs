@@ -9,7 +9,7 @@
 //! be buffered into compressed batches independently of the acceptance calculation.
 use rand::Rng;
 use statrs::distribution::{ChiSquared, ContinuousCDF};
-use crate::profiles::MoveKind;
+use crate::profiles::{MoveKind,  MoveProbabilities, MoveSigmas, RandomWalkConstructor,};
 use common::numeric::{Float, TimeFloat};
 use common::constants::{temperature::TemperatureUnit, time::TimeUnit};
 use common::random::generate_log_open_uniform_random;
@@ -19,31 +19,235 @@ use io::temp_output_read_write::MeasurementWriter;
 use io::chrono_inputs::ChronologyInputs;
 
 
-/// Likelihood state and proposal scales used by the Bayesian profile walk.
+/// Acceptance state for the reversible-jump Bayesian time-temperature walk.
 ///
-/// Acceptance compares log likelihoods and includes a move-specific prior ratio.
-/// The first proposal initializes the current profile without a likelihood comparison.
+/// [`RandomWalkConstructor`] proposes changes; this struct scores an already
+/// simulated trial against the current accepted profile. Calculations use natural
+/// logarithms. Despite their names, `birth_prior_ratio` and `death_prior_ratio`
+/// return a **prior times reverse/forward proposal correction**, not just a prior
+/// ratio. Time moves need only the prior ratio; temperature moves need neither.
+///
+/// # Notation and prior weight
+///
+/// A profile `x` has `K = x.k()` segments and `K + 1` nodes `(t_i, T_i)`. Define
+/// `g_i = |t_(i+1) - t_i|`, `A = x.age() = |t_K - t_0|`, and
+/// `W = temp_diff = |T_max - T_min|`. Valid ordered profiles have `A = sum(g_i)`.
+/// The time-zero endpoint is protected in both coordinates, leaving `K` movable
+/// nodes. It is last for geological time units and first otherwise. Absolute
+/// gaps let the same equations apply in either time direction.
+///
+/// The implemented ratios are equivalent to this unnormalized joint prior weight
+/// on the allowed profiles:
+///
+/// ```text
+/// pi(x) proportional to H(x) * K! * A^(-K) * W^(-K) * product_i g_i
+/// log pi(x) = log(K!) - K*log(A) - K*log(W) + sum_i log(g_i) + constant
+/// ```
+///
+/// Here `H(x)` is one when the profile satisfies the hard constraints and zero
+/// otherwise; the logarithmic expression applies where `H(x) = 1`. Each movable
+/// temperature has a uniform factor `1/W`; unchanged temperatures cancel in a
+/// ratio. The gap product favours separated times and vanishes at coincident
+/// nodes. `K!` supplies a factor `K + 1` on birth, and `A^(-K)` supplies an age
+/// correction when an endpoint moves. This is a weight inferred from the ratio
+/// formulas, not a separately evaluated, normalized prior density or an explicit
+/// marginal distribution for `K`. No additional model-size prior is applied here.
+/// The starting profile is generated separately from constraint boxes; this
+/// struct does not sample initial profiles from the expression above.
+///
+/// # Move selection and proposal equations
+///
+/// Let `p_m(K)` be [`MoveProbabilities::probability`] for move `m` at size `K`.
+/// It normalizes the configured weights after disabling death at `K = 1` or
+/// birth at `K = k_max`. Birth/death corrections must therefore use probabilities
+/// at both sizes, even when the configured birth and death weights are equal.
+/// All moves are proposed once; a failed constraint check rejects the proposal
+/// rather than repeatedly drawing until a valid move is found.
+///
+/// ## Birth: insert one interior node
+///
+/// Select an existing interval with probability `d/A`, where `d` is its duration.
+/// Its anchor is the left node when `fixed_point_last` is true, and the right
+/// node otherwise; the neighbour is the other end. With independent draws
+/// `u ~ Uniform(0, 1)` and `v ~ Uniform(-1/2, 1/2)`, set
+/// `s_t = move_sigmas.time_birth` and `s_T = move_sigmas.temp_birth`:
+///
+/// ```text
+/// f       = s_t * u
+/// t_new   = t_anchor + f * (t_neighbour - t_anchor)
+/// T_line  = T_anchor + f * (T_neighbour - T_anchor)
+/// T_new   = T_line - s_T * v
+/// ```
+///
+/// `s_t` scales a dimensionless interval fraction; `s_T` is a temperature width.
+/// Neither draw is clipped to the profile constraints. In particular, `s_t > 1`
+/// can put the node outside the selected interval, causing validation to fail.
+/// `k_choice` passed to acceptance is the inserted node's index, not its anchor.
+/// Let `a` and `b` be its two new gaps, so `a + b = d` for a valid birth.
+/// Endpoints and hence `A` are unchanged. The prior and proposal ratios are
+///
+/// ```text
+/// pi(trial)/pi(current) = (K + 1) * a*b / (A*d*W)
+/// q_birth(trial|current) = p_birth(K) * (d/A) / (s_t*d*s_T)
+///                       = p_birth(K) / (A*s_t*s_T)
+/// q_death(current|trial) = p_death(K + 1) / K
+/// q_reverse/q_forward   = A*s_t*s_T/K * p_death(K + 1)/p_birth(K)
+///
+/// C_birth = [a*b*s_t*s_T/(d*W)] * [(K + 1)/K]
+///           * [p_death(K + 1)/p_birth(K)]
+/// ```
+///
+/// There are `K` removable interior nodes after birth. The coordinate mapping
+/// from `(f, temperature offset)` to the new point has absolute Jacobian `d`;
+/// this is already included in the proposal density `1/(s_t*d*s_T)` and must
+/// not be multiplied in again. `birth_prior_ratio` returns `log(C_birth)` as a
+/// sum of logarithms, avoiding explicit products of small or large factors.
+///
+/// ## Death: remove one interior node
+///
+/// Choose uniformly from the current `K - 1` interior nodes and delete both its
+/// time and temperature. Endpoints cannot be removed. The correction is the
+/// reciprocal of the birth that reconstructs the removed node: acceptance calls
+/// `birth_prior_ratio(current, trial, k_choice)` and negates its finite result.
+/// Equivalently, for current size `K`, adjacent gaps `a, b`, and merged gap `d`:
+///
+/// ```text
+/// C_death = [d*W/(a*b*s_t*s_T)] * [(K - 1)/K]
+///           * [p_birth(K - 1)/p_death(K)]
+/// ```
+///
+/// The removed point must lie in the reverse birth's time and temperature
+/// support. A geometrically valid deletion can therefore still be rejected if
+/// the reverse proposal cannot recreate it with the current birth scales.
+///
+/// ## Time: perturb one eligible time coordinate
+///
+/// Choose uniformly among the `K` nonfixed nodes and set
+/// `t_j' = t_j + move_sigmas.time * z`, with `z ~ Normal(0, 1)`.
+/// Temperatures stay unchanged. Selection and Gaussian proposal densities are
+/// symmetric, so their ratio is one. Only adjacent gaps change:
+///
+/// ```text
+/// log C_time = sum_(i adjacent to j) [log(g_i') - log(g_i)]
+///              - K * [log(A') - log(A)]  (last term only for an endpoint)
+/// ```
+///
+/// An interior node has two adjacent gaps and leaves `A` unchanged; a movable
+/// endpoint has one adjacent gap and changes `A`. Primes denote trial values.
+/// Node crossings and bounds violations are rejected by profile validation.
+///
+/// ## Temperature: perturb one eligible temperature coordinate
+///
+/// Choose uniformly among the `K` nonfixed nodes and set
+/// `T_j' = T_j + move_sigmas.temp * z`, with `z ~ Normal(0, 1)`.
+/// Times stay unchanged. Within the allowed temperature range, the uniform
+/// temperature prior cancels, as do the symmetric proposal densities, giving
+/// `C_temp = 1` and `log C_temp = 0`. Hard constraints still apply.
+///
+/// # Likelihood and final acceptance test
+///
+/// With measured fill ratios `F_r`, simulated repetition means `F_hat_r`,
+/// uncertainties `sigma_r`, measured age `A_obs`, and uncertainty `sigma_A`:
+///
+/// ```text
+/// ell(x) = -1/2 * [sum_r ((F_hat_r - F_r)/sigma_r)^2
+///                  + ((A - A_obs)/sigma_A)^2]
+/// log R  = ell(trial) - ell(current) + log C_move
+/// alpha  = min(1, exp(log R))
+/// accept exactly when log(U) < log R, with U ~ Uniform(0, 1)
+/// ```
+///
+/// Measurement normalization constants cancel. Since `log(U) < 0`, no explicit
+/// exponentiation or clamp is needed. A rejected trial leaves the current
+/// profile and stored likelihood unchanged. Acceptance stores the new likelihood
+/// and replaces the whole profile for birth/death, only times for time moves,
+/// or only temperatures for temperature moves. `log_posterior` in the returned
+/// diagnostics is currently `0.0`, not a computed posterior.
+///
+/// # Rejection checks and caller responsibilities
+///
+/// - Before simulation/acceptance, the profile generator checks equal coordinate
+///   lengths, at least two nodes, `K < step_max`, finite coordinates, inclusive
+///   global time/temperature bounds, strictly directed time gaps `> min_time`,
+///   and absolute temperature gaps `> min_temp`. It enforces the walk's global
+///   temperature monotonicity (`I`, `D`, or unrestricted `V`) and, when requested,
+///   constraint boxes. Endpoint box checks pair time and temperature at the
+///   endpoint; intermediate boxes check the presence of a time and a temperature
+///   independently, so they need not belong to the same node.
+/// - Birth returns negative infinity for `K = 0`, a size change other than `+1`,
+///   or a non-interior insertion index; for nonfinite/nonpositive `s_t`, `s_T`,
+///   or `W`; for nonfinite `f` or temperature offset, `f <= 0`, `f >= s_t`, or
+///   `|T_new - T_line| >= s_T/2`; and for nonpositive `a`, `b`, `d`, or either
+///   required move probability. Ordered interior placement (`f < 1`) is ensured
+///   by profile validation, not by an additional bound in this helper.
+/// - Death rejects profiles with at most two nodes and endpoint deletion indices.
+///   It runs every birth check in reverse, requiring a finite reverse correction;
+///   an invalid reverse birth returns negative infinity rather than being negated
+///   into positive infinity.
+/// - Time and temperature acceptance do not repeat structural/bounds checks.
+///   All helpers assume well-formed profiles and indices from the generator;
+///   the birth/death guards are not a general validation layer for arbitrary
+///   empty or malformed vectors. Invalid configured move weights can fail in
+///   proposal sampling rather than produce a normal rejection.
+/// - The final comparison rejects a negative-infinite or NaN `log R`; there is
+///   no separate general finiteness check on likelihoods. When no current profile
+///   exists, the trial initializes it without any ratio or likelihood test.
+///   [`AcceptorType::make_decision`] still requires a move kind, even for this
+///   initialization (burn-in supplies `Some(MoveKind::Temp)`); a missing move kind
+///   is rejected before reaching this struct's acceptance calculation.
 pub struct BayesianWalk{
-    /// Gaussian log likelihood of the accepted/trial profile, without normalization constants.
+    /// Gaussian log likelihood of the current accepted profile, omitting constants.
+    /// Initialized to positive infinity; the first accepted profile replaces it.
     pub log_likelihood: Float,
-    /// Absolute width of the allowed temperature prior range.
+    /// Uniform temperature-prior width `W = |T_max - T_min|` in temperature units.
     pub temp_diff: Float,
-    /// Product of the time and temperature birth scales used in prior corrections.
-    pub birth_sigmas: Float, 
+    /// Size-dependent move probabilities used in forward/reverse proposal ratios.
+    pub move_probs: MoveProbabilities,
+    /// Birth fraction/temperature widths and Gaussian perturbation scales.
+    /// Must match the proposal generator, including after burn-in tuning.
+    pub move_sigmas: MoveSigmas, 
+    /// Whether the protected time-zero endpoint is last (geological time).
+    /// Also selects the birth anchor used to reconstruct proposal support.
+    pub fixed_point_last: bool,
+    
+
 
 }
 
 impl BayesianWalk {
+    /// Copy proposal settings from the walk constructor and set `W` from input bounds.
+    ///
+    /// No likelihood is evaluated here. The positive-infinite initial likelihood
+    /// is a sentinel; initialization bypasses the normal acceptance test.
+    /// Constructor errors propagate; weights and scales are not validated here.
+    pub fn new(inputs: &ChronologyInputs) -> Result<Self, String> {
+        let walker = RandomWalkConstructor::new(inputs)?;
 
+        Ok(Self {
+            log_likelihood: Float::INFINITY,
+            temp_diff: (
+                inputs.constraints.temp_range.0
+                    - inputs.constraints.temp_range.1
+            ).abs(),
+            move_probs: walker.move_probs,
+            move_sigmas: walker.move_sigmas,
+            fixed_point_last: walker.fixed_point_last,
+        })
+    }
+    /// Copy all proposal scales after tuning, keeping acceptance in sync with generation.
+    ///
+    /// Birth/death corrections use both birth widths, including their separate
+    /// support bounds, rather than only their product. No validation is performed.
+
+    pub fn update_move_sigmas(&mut self, new_sigmas: &MoveSigmas) {
+        self.move_sigmas = new_sigmas.clone();
+    }
+   
     /// Store the log likelihood of the newly accepted current profile.
     pub fn update_likelihood(&mut self, new_likelihood: Float) {
         self.log_likelihood = new_likelihood;
     }
-    /// Store the product of the time and temperature birth scales after tuning.
-    pub fn update_birth_sigmas(&mut self, new_sigmas: Float) {
-        self.birth_sigmas = new_sigmas;
-    }
-
+   
     /// Convert squared, uncertainty-normalised fill and age residuals to a Gaussian log likelihood.
     ///
     /// Returns `-0.5 * (sum(ratio_likelihood) + age_likelihood)`; normalization
@@ -52,82 +256,204 @@ impl BayesianWalk {
         -0.5*(ratio_likelihood.iter().sum::<Float>() + age_likelihood)
     }
     
-    /// Calculate the log prior/proposal correction for inserting node `k_choice`.
+    /// Return `log(C_birth)` for inserting trial node `k_choice`.
     ///
-    /// Uses the two new time intervals, the old interval, and the birth-scale product.
-    /// The index must identify an interior node of the trial profile.
+    /// With current segment count `K`, new adjacent gaps `a, b`, old gap `d`,
+    /// birth widths `s_t, s_T`, and temperature-prior width `W`, this is
+    /// `log[a*b*s_t*s_T/(d*W) * (K+1)/K * p_death(K+1)/p_birth(K)]`.
+    /// The derivation and distinction from the pure prior ratio are documented
+    /// on [`BayesianWalk`]. Reconstructs the insertion fraction and offset from
+    /// the trial's surviving neighbours, using the generator's anchor convention.
+    ///
+    /// Returns negative infinity for an invalid size/index, invalid birth widths
+    /// or prior width, a point outside the open birth support, nonpositive gaps,
+    /// or nonpositive forward/reverse move probabilities. Assumes profiles have
+    /// already passed structural and finite-coordinate validation.
     fn birth_prior_ratio(
         &self,
-        trial_profile: &TimeTempProfile, 
-        current_profile: &TimeTempProfile, 
-        k_choice: usize
-    ) -> Float{
-        (   
-            (( trial_profile.times[k_choice-1]-trial_profile.times[k_choice])
-                *(trial_profile.times[k_choice]-trial_profile.times[k_choice+1])
-                * self.birth_sigmas)
-            /((current_profile.times[k_choice-1]-current_profile.times[k_choice])
-                *self.temp_diff)
-            
-        ).abs().ln()
-    }
+        trial_profile: &TimeTempProfile,
+        current_profile: &TimeTempProfile,
+        k_choice: usize,
+        ) -> Float 
+    {
+        let k = current_profile.k();
 
-    /// Calculate the reverse birth correction for deleting an interior node.
+        if k == 0
+            || trial_profile.k() != k + 1
+            || k_choice == 0
+            || k_choice >= trial_profile.times.len() - 1
+        {
+            return Float::NEG_INFINITY;
+        }
+
+        let sigma_t = self.move_sigmas.time_birth;
+        let sigma_temp = self.move_sigmas.temp_birth;
+
+        if !sigma_t.is_finite()
+            || sigma_t <= 0.0
+            || !sigma_temp.is_finite()
+            || sigma_temp <= 0.0
+            || !self.temp_diff.is_finite()
+            || self.temp_diff <= 0.0
+        {
+            return Float::NEG_INFINITY;
+        }
+
+        // Surviving neighbours of the inserted point.
+        let left = k_choice - 1;
+        let right = k_choice + 1;
+
+        // Match the anchor convention used by MoveSigmas::birth.
+        let (anchor, neighbour) = if self.fixed_point_last {
+            (left, right)
+        } else {
+            (right, left)
+        };
+
+        let denominator =
+            trial_profile.times[neighbour] - trial_profile.times[anchor];
+
+        let fraction = (
+            trial_profile.times[k_choice] - trial_profile.times[anchor]
+        ) / denominator;
+
+        let interpolated_temp = trial_profile.temps[anchor]
+            + fraction * (
+                trial_profile.temps[neighbour] - trial_profile.temps[anchor]
+            );
+
+        let temp_offset =
+            trial_profile.temps[k_choice] - interpolated_temp;
+
+        // The node must be reachable by the bounded birth proposal.
+        if !fraction.is_finite()
+            || fraction <= 0.0
+            || fraction >= sigma_t
+            || !temp_offset.is_finite()
+            || temp_offset.abs() >= 0.5 * sigma_temp
+        {   
+            return Float::NEG_INFINITY;
+        }
+
+        let a = (
+            trial_profile.times[left] - trial_profile.times[k_choice]
+        ).abs();
+        let b = (
+            trial_profile.times[k_choice] - trial_profile.times[right]
+        ).abs();
+        let d = (
+            current_profile.times[k_choice - 1]
+                - current_profile.times[k_choice]
+        ).abs();
+
+        let p_birth = self.move_probs.probability(MoveKind::Birth, k);
+        let p_death = self.move_probs.probability(MoveKind::Death, k + 1);
+
+        if a <= 0.0 || b <= 0.0 || d <= 0.0
+            || p_birth <= 0.0 || p_death <= 0.0
+        {
+            return Float::NEG_INFINITY;
+        }
+
+        // log[
+        //   (a*b*sigma_t*sigma_temp)/(d*W)
+        //   * (K+1)/K
+        //   * p_death(K+1)/p_birth(K)
+        // ]
+        a.ln()
+            + b.ln()
+            + sigma_t.ln()
+            + sigma_temp.ln()
+            - d.ln()
+            - self.temp_diff.ln()
+            + ((k + 1) as Float).ln()
+            - (k as Float).ln()
+            + p_death.ln()
+            - p_birth.ln()
+    }
+    
+    /// Return the negative log correction of the birth that reverses this deletion.
     ///
-    /// Endpoint deletions and profiles with no removable interior node return
-    /// negative infinity so the proposal is rejected before indexing neighbours.
-    fn death_prior_ratio(  
+    /// `k_choice` indexes the removed node in `current_profile`. Calls
+    /// `birth_prior_ratio(current_profile, trial_profile, k_choice)`, swapping
+    /// profile roles so sizes and size-dependent move probabilities are reversed.
+    ///
+    /// Profiles without interior nodes and endpoint indices return negative
+    /// infinity. A nonfinite reverse-birth correction also returns negative
+    /// infinity: an unreachable reverse insertion must reject the deletion,
+    /// rather than turning a negative-infinite birth correction into acceptance.
+
+    fn death_prior_ratio(
         &self,
-        trial_profile: &TimeTempProfile, 
-        current_profile: &TimeTempProfile, 
-        k_choice: usize
-    ) -> Float{
-        // Birth only splits an existing interval, so it cannot reverse an
-        // endpoint deletion. Reject these proposals before indexing neighbours.
-        if current_profile.times.len() <= 2 || k_choice == 0
+        trial_profile: &TimeTempProfile,
+        current_profile: &TimeTempProfile,
+        k_choice: usize,
+        ) -> Float 
+    {
+        if current_profile.times.len() <= 2
+            || k_choice == 0
             || k_choice >= current_profile.times.len() - 1
         {
             return Float::NEG_INFINITY;
         }
-        (
-            ( (trial_profile.times[k_choice-1] - trial_profile.times[k_choice]) 
-             * self.temp_diff)
-            /( (current_profile.times[k_choice-1]-current_profile.times[k_choice])
-              *(current_profile.times[k_choice]-current_profile.times[k_choice+1])
-              *self.birth_sigmas)
-        ).abs().ln()
-    }
 
-    /// Calculate the log prior ratio from the intervals adjacent to a moved time node.
+        // Reverse transition:
+        // trial (after deletion) -> current (before deletion).
+        let reverse_birth = self.birth_prior_ratio(
+            current_profile,
+            trial_profile,
+            k_choice,
+        );
+
+        if reverse_birth.is_finite() {
+            -reverse_birth
+        } else {
+            Float::NEG_INFINITY
+        }
+    } 
+    
+    /// Return the log prior ratio for a symmetric, single-node time perturbation.
     ///
-    /// Endpoint moves use one interval; interior moves use the product of both.
+    /// Sum `log(new_gap/old_gap)` over the one or two adjacent intervals. For an
+    /// endpoint, also subtract `K * log(trial_age/current_age)` from the `A^(-K)`
+    /// prior factor. `K!` and temperature factors cancel; proposal densities cancel
+    /// because the Gaussian step and node selection are symmetric at fixed `K`.
+    /// Relies on upstream validation for valid indices, positive gaps and ages,
+    /// ordering, finite coordinates, and unchanged profile size.
+    
     fn time_prior_ratio(
         &self,
-        trial_profile: &TimeTempProfile, 
-        current_profile: &TimeTempProfile, 
-        k_choice: usize
+        trial_profile: &TimeTempProfile,
+        current_profile: &TimeTempProfile,
+        k_choice: usize,
     ) -> Float {
-        if k_choice == 0 {
-            (
-                    (trial_profile.times[k_choice+1] - trial_profile.times[k_choice])
-                /(current_profile.times[k_choice+1] - current_profile.times[k_choice])
-            ).abs().ln()
+        let k = current_profile.k();
 
-        } else if k_choice == trial_profile.times.len() -1 {
-            (
-                    (trial_profile.times[k_choice] - trial_profile.times[k_choice-1])
-                /(current_profile.times[k_choice] - current_profile.times[k_choice-1])
-            ).abs().ln()
+        // Intervals affected by moving this node.
+        let first_interval = k_choice.saturating_sub(1);
+        let end_interval = (k_choice + 1).min(k);
 
-        }else{
-            (
-                    ( (trial_profile.times[k_choice] - trial_profile.times[k_choice-1])
-                    *(trial_profile.times[k_choice+1] - trial_profile.times[k_choice]))
-                /( (current_profile.times[k_choice] - current_profile.times[k_choice-1])
-                    *(current_profile.times[k_choice+1] - current_profile.times[k_choice]))
-            ).abs().ln()
-        
+        let mut log_ratio = 0.0;
+
+        for i in first_interval..end_interval {
+            let old_gap = (
+                current_profile.times[i + 1] - current_profile.times[i]
+            ).abs();
+            let new_gap = (
+                trial_profile.times[i + 1] - trial_profile.times[i]
+            ).abs();
+
+            log_ratio += new_gap.ln() - old_gap.ln();
         }
+
+        // The prior contains A^(-K). Only endpoint moves change A.
+        if k_choice == 0 || k_choice == k {
+            log_ratio -= (k as Float) * (
+                trial_profile.age().ln() - current_profile.age().ln()
+            );
+        }
+
+        log_ratio
     }
 
     /// Apply a Bayesian walk decision and return acceptance plus diagnostic metadata.
@@ -136,6 +462,13 @@ impl BayesianWalk {
     /// coordinates. A missing current profile is initialized from the trial.
     /// `k_choice` identifies the inserted, deleted, or perturbed node.
     /// The stored posterior field is currently a zero placeholder.
+    ///
+    /// For an existing current profile, accepts when
+    /// `log(U) < ell_trial - ell_current + log(C_move)`, where the birth/death
+    /// helpers include proposal corrections, the time helper returns a pure
+    /// prior ratio, and the temperature correction is zero. Negative-infinite
+    /// and NaN thresholds fail the comparison. Initialization bypasses this test
+    /// entirely; callers must validate the trial before calling this method.
     fn calculate_acceptance_criteria(
         &mut self, 
         ratio_likelihood: Vec<Float>, 
@@ -160,6 +493,7 @@ impl BayesianWalk {
                 match move_kind {
                     MoveKind::Birth => {
                         let prior_ratio = self.birth_prior_ratio(trial_profile, current_profile, k_choice);
+
                         if generate_log_open_uniform_random(rng) < log_likelihood - self.log_likelihood + prior_ratio{
                             self.update_likelihood(log_likelihood);
                             *current_profile = trial_profile.clone();
@@ -171,6 +505,7 @@ impl BayesianWalk {
                     },
                     MoveKind::Death => {
                         let prior_ratio = self.death_prior_ratio(trial_profile, current_profile, k_choice);
+
                         if generate_log_open_uniform_random(rng) < log_likelihood - self.log_likelihood + prior_ratio{
                             self.update_likelihood(log_likelihood);
                             *current_profile = trial_profile.clone();
@@ -182,6 +517,8 @@ impl BayesianWalk {
                     },
                     MoveKind::Time => {
                         let prior_ratio = self.time_prior_ratio(trial_profile, current_profile, k_choice);
+                        // println!("Time: likelihood: {log_likelihood} - {}, prior_ratio: {prior_ratio}", self.log_likelihood);
+
                         if generate_log_open_uniform_random(rng) < log_likelihood - self.log_likelihood + prior_ratio{
                             self.update_likelihood(log_likelihood);
                             current_profile.times = trial_profile.times.clone();
@@ -191,6 +528,7 @@ impl BayesianWalk {
                         }
                     },
                     MoveKind::Temp => {
+
                         if generate_log_open_uniform_random(rng) < log_likelihood - self.log_likelihood{
                             self.update_likelihood(log_likelihood);
                             current_profile.temps = trial_profile.temps.clone();
@@ -208,7 +546,6 @@ impl BayesianWalk {
     }
 
 }
-
 
 
 /// Acceptance rule paired with independent random profiles or a profile walk.
@@ -247,12 +584,7 @@ impl AcceptorType{
             'B' => {
                 match inputs.setup.profile_generation {
                     'R' => Ok(AcceptorType::BayesianRandom),
-                    'W' => Ok(AcceptorType::BayesianWalk{ 
-                        values: BayesianWalk { 
-                            log_likelihood: Float::INFINITY, 
-                            temp_diff: (inputs.constraints.temp_range.0-inputs.constraints.temp_range.1).abs(), 
-                            birth_sigmas: inputs.random_walk.s_temp_birth*inputs.random_walk.s_time_birth
-                         }}),
+                    'W' => Ok(AcceptorType::BayesianWalk { values: BayesianWalk::new(inputs)? }),
                     _   => Err(format!("Invalid profile generation character: only R, and W are allowed, {} was entered",inputs.setup.profile_generation))
                 }
 
@@ -464,7 +796,7 @@ impl AcceptanceConstructor{
         rng: &mut impl Rng
     ) -> Result<bool,String> 
     {
-
+      
         let ratio_likelihood = self.ratio_likelihood(result, reps);
         let age_likelihood = self.age_likelihood(trial_profile.age());
         let (add_prof, data) = self.acceptor.make_decision(
@@ -475,7 +807,6 @@ impl AcceptanceConstructor{
             move_kind, 
             k_choice, 
             rng)?; 
-
         if add_prof {
             if let Some(accepted_profiles) = self.accepted_profiles.as_mut() {
                 accepted_profiles.push(
